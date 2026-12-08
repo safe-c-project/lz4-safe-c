@@ -230,10 +230,19 @@ void  LZ4_free(void* p);
 #if ! LZ4_FREESTANDING
 #  include <string.h>   /* memset, memcpy */
 #endif
+#if !defined(LZ4_memset) && defined(__SAFE_C__)
+   /* no parentheses around the pointer: they make the ownership checker reject the
+    * conversion to void* (repros/02-paren-arg-pointer-cast.c) */
+#  define LZ4_memset(p,v,s) memset(p,(v),(s))
+#endif
 #if !defined(LZ4_memset)
 #  define LZ4_memset(p,v,s) memset((p),(v),(s))
 #endif
-#define MEM_INIT(p,v,s)   LZ4_memset((p),(v),(s))
+#if defined(__SAFE_C__)
+#  define MEM_INIT(p,v,s)   LZ4_memset(p,(v),(s))
+#else
+#  define MEM_INIT(p,v,s)   LZ4_memset((p),(v),(s))
+#endif
 
 
 /*-************************************
@@ -1074,7 +1083,8 @@ LZ4_FORCE_INLINE int LZ4_compress_generic_validated(
                     /* select without branch : dictionary and prefix candidates alternate unpredictably.
                      * relative to dictEnd or source, within their buffers (base can be NULL) */
                     ptrdiff_t const relIdx = (ptrdiff_t)matchIndex - (ptrdiff_t)startIndex;   /* < 0 : within dictionary */
-                    match = ((relIdx < 0) ? dictEnd : (const BYTE*)source) + relIdx;
+                    if (relIdx < 0) match = dictEnd + relIdx;   /* Safe C port: not one ?: over two buffers (ownership) */
+                    else match = (const BYTE*)source + relIdx;
                 } else {   /* single continuous memory segment */
                     match = base + matchIndex;
                 }
@@ -1645,7 +1655,7 @@ __unsafe int LZ4_compress_destSize(const char* __counted_by(*srcSizePtr) src, ch
 ********************************/
 
 #if !defined(LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION)
-LZ4_stream_t* LZ4_NULLABLE LZ4_createStream(void)
+LZ4_stream_t* _Owned LZ4_NULLABLE LZ4_createStream(void)
 {
     LZ4_stream_t* LZ4_NULLABLE const lz4s = (LZ4_stream_t*)ALLOC(sizeof(LZ4_stream_t));
     LZ4_STATIC_ASSERT(sizeof(LZ4_stream_t) >= sizeof(LZ4_stream_t_internal));
@@ -1816,7 +1826,8 @@ static void LZ4_dictKeepTail(LZ4_stream_t_internal* s, U32 oldSize)
 {
     assert(s->dictSize <= oldSize);
     /* the result stays within the old history (dictSize <= oldSize) */
-    s->dictionary = s->dictionary + (oldSize - s->dictSize);
+    /* moves the unchecked history pointer within the same history (dictSize shrank); nothing is read through it */
+    __unsafe { s->dictionary = s->dictionary + (oldSize - s->dictSize); }
 }
 
 static void LZ4_renormDictT(LZ4_stream_t_internal* LZ4_dict, int nextSize)
@@ -2538,7 +2549,7 @@ int LZ4_decompress_safe_doubleDict(const char* __counted_by(compressedSize) sour
 /*===== streaming decompression functions =====*/
 
 #if !defined(LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION)
-LZ4_streamDecode_t* LZ4_NULLABLE LZ4_createStreamDecode(void)
+LZ4_streamDecode_t* _Owned LZ4_NULLABLE LZ4_createStreamDecode(void)
 {
     LZ4_STATIC_ASSERT(sizeof(LZ4_streamDecode_t) >= sizeof(LZ4_streamDecode_t_internal));
     /* Safe C port: LZ4_streamDecode_t lost its char[LZ4_STREAMDECODE_MINSIZE] member */

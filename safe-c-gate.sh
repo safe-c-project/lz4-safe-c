@@ -25,7 +25,7 @@ CC=/usr/bin/clang
 SAFEC=${SAFEC_CC:-$HOME/git/llvm-safe-c-fam/build.snap-lz4/bin/clang}
 export SAFEC_CC=$SAFEC
 export SDKROOT=${SDKROOT:-$(xcrun --show-sdk-path)}
-SAFE="$SAFEC -fsafe-c -mllvm -safe-c-ownership=false"
+SAFE="$SAFEC -fsafe-c -mllvm -safe-c-ownership=false -Wno-unused-unsafe"  # repros/03
 B=$ROOT/safe-c-build
 FILES="lib/lz4.c lib/lz4hc.c lib/lz4frame.c lib/xxhash.c"
 SRC="lib/lz4.c lib/lz4.h lib/lz4hc.c lib/lz4hc.h lib/lz4frame.c lib/lz4frame.h lib/xxhash.c lib/xxhash.h"
@@ -121,8 +121,8 @@ FL="-O2 -g -DNDEBUG -DXXH_NAMESPACE=LZ4_ -I$ROOT/lib"
 fuzzbuild() { # name cc flags srcdir
   local o=$F/$1; mkdir -p "$o"
   for f in lz4 lz4hc lz4frame xxhash; do $2 $3 $FL -c "$4/lib/$f.c" -o "$o/$f.o" || return 1; done
-  $CC ${3/-fsafe-c -mllvm -safe-c-ownership=false/} $FL -w -c safe-c-tests/fuzz.c -o "$o/fuzz.o" &&
-  $CC ${3/-fsafe-c -mllvm -safe-c-ownership=false/} "$o"/*.o -o "$o/fuzz"
+  $CC ${3/-fsafe-c -mllvm -safe-c-ownership=false -Wno-unused-unsafe/} $FL -w -c safe-c-tests/fuzz.c -o "$o/fuzz.o" &&
+  $CC ${3/-fsafe-c -mllvm -safe-c-ownership=false -Wno-unused-unsafe/} "$o"/*.o -o "$o/fuzz"
 }
 fuzzbuild asan "$CC" "-fsanitize=address" "$B/upstream-src" || bad "fuzz build asan"
 fuzzbuild safec "$SAFE" "" "$ROOT" || bad "fuzz build safec"

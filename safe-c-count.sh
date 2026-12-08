@@ -3,7 +3,9 @@
 # Usage: ./safe-c-count.sh [-v]   (-v prints each front-end error line)
 # "front" is -mllvm -safe-c-ownership=false (bounds, null, types, casts); "all" adds
 # the ownership rules, which appear only in a file whose other errors are gone.
-# "warn" counts warnings with -w off. Headers count once per .c file.
+# "warn" counts warnings with -w off, except -Wunused-unsafe: with ownership off, an
+# __unsafe block needed only by the ownership rules looks unneeded (repros/03). Headers
+# count once per .c file.
 set -u
 cd "$(dirname "$0")"
 CC=${SAFEC_CC:-$HOME/git/llvm-safe-c-fam/build.snap-lz4/bin/clang}
@@ -17,7 +19,7 @@ for f in $FILES; do
   nf=$(printf '%s\n' "$out" | grep -c ' error: ')
   [ "${1:-}" = -v ] && printf '%s\n' "$out" | grep ' error: '
   na=$("$CC" $FLAGS "$f" 2>&1 | grep -c ' error: ')
-  nw=$("$CC" ${FLAGS/ -w / } -mllvm -safe-c-ownership=false "$f" 2>&1 | grep -c ' warning: ')
+  nw=$("$CC" ${FLAGS/ -w / } -Wno-unused-unsafe -mllvm -safe-c-ownership=false "$f" 2>&1 | grep -c ' warning: ')
   printf '%6d %6d %6d %s\n' "$nf" "$na" "$nw" "$f"
   tf=$((tf + nf)); ta=$((ta + na)); tw=$((tw + nw))
 done

@@ -347,7 +347,7 @@ typedef union LZ4_stream_u LZ4_stream_t;  /* incomplete type (defined later) */
 */
 #if !defined(RC_INVOKED) /* https://docs.microsoft.com/en-us/windows/win32/menurc/predefined-macros */
 #if !defined(LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION)
-LZ4LIB_API LZ4_stream_t* LZ4_NULLABLE LZ4_createStream(void);
+LZ4LIB_API LZ4_stream_t* _Owned LZ4_NULLABLE LZ4_createStream(void);
 LZ4LIB_API int           LZ4_freeStream (LZ4_stream_t* _Owned LZ4_NULLABLE streamPtr);
 #endif /* !defined(LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION) */
 #endif
@@ -481,7 +481,7 @@ typedef union LZ4_streamDecode_u LZ4_streamDecode_t;   /* tracking context */
  */
 #if !defined(RC_INVOKED) /* https://docs.microsoft.com/en-us/windows/win32/menurc/predefined-macros */
 #if !defined(LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION)
-LZ4LIB_API LZ4_streamDecode_t* LZ4_NULLABLE LZ4_createStreamDecode(void);
+LZ4LIB_API LZ4_streamDecode_t* _Owned LZ4_NULLABLE LZ4_createStreamDecode(void);
 LZ4LIB_API int                 LZ4_freeStreamDecode (LZ4_streamDecode_t* _Owned LZ4_NULLABLE LZ4_stream);
 #endif /* !defined(LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION) */
 #endif

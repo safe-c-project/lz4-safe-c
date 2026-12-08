@@ -14,7 +14,7 @@ ROOT=$PWD
 BASE=v1.11.1
 CC=/usr/bin/clang
 SAFEC=${SAFEC_CC:-$HOME/git/llvm-safe-c-fam/build.snap-lz4/bin/clang}
-SAFE_FLAGS=${SAFE_FLAGS-"-fsafe-c -mllvm -safe-c-ownership=false"}
+SAFE_FLAGS=${SAFE_FLAGS-"-fsafe-c -mllvm -safe-c-ownership=false -Wno-unused-unsafe"}  # repros/03 for the -W
 SAFE_FILES=${SAFE_FILES-"lz4 lz4hc lz4frame xxhash"}
 OPT=${OPT:--O3}
 export SDKROOT=${SDKROOT:-$(xcrun --show-sdk-path)}
