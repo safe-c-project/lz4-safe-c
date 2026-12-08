@@ -1,3 +1,5 @@
+> **This is the [Safe C](https://github.com/safe-c-project/safe-c) port of lz4 v1.11.1.** 98% of lz4.c, lz4hc.c, lz4frame.c and xxhash.c compiles fully checked under `-fsafe-c`, the memory-safety checker; the rest is 42 small `__unsafe` sites, each with a reason. Compressed output is byte-identical to upstream, and upstream's fuzzer and frametest pass. See [PORT.md](PORT.md) for results (including speed) and what changed, and the [diff against upstream](../../pull/1). Upstream: [lz4/lz4](https://github.com/lz4/lz4).
+
 LZ4 - Extremely fast compression
 ================================
 

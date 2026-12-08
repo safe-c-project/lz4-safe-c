@@ -1,0 +1,1 @@
+            if ((checkOffset) && (unlikely(match + dictSize + 1 < lowPrefix))) goto _offset_error;   /* PLANTED: off by one, lets a match start 1 byte before the output */

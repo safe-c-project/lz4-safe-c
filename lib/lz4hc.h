@@ -38,6 +38,10 @@
 /* note : lz4hc requires lz4.h/lz4.c for compilation */
 #include "lz4.h"   /* stddef, LZ4LIB_API, LZ4_DEPRECATED */
 
+/* Safe C port: defined here (it was with LZ4_streamHC_t below) so the void* state
+ * parameters can say how many bytes they need. */
+#define LZ4_STREAMHC_MINSIZE  262200  /* static size, for inter-version compatibility */
+
 #if defined (__cplusplus)
 extern "C" {
 #endif
@@ -66,7 +70,7 @@ extern "C" {
  * @return : the number of bytes written into 'dst'
  *           or 0 if compression fails.
  */
-LZ4LIB_API int LZ4_compress_HC (const char* src, char* dst, int srcSize, int dstCapacity, int compressionLevel);
+LZ4LIB_API int LZ4_compress_HC (const char* LZ4_NULLABLE __counted_by(srcSize) src, char* __counted_by(dstCapacity) dst, int srcSize, int dstCapacity, int compressionLevel);
 
 
 /* Note :
@@ -80,7 +84,7 @@ LZ4LIB_API int LZ4_compress_HC (const char* src, char* dst, int srcSize, int dst
  *  Memory segment must be aligned on 8-bytes boundaries (which a normal malloc() should do properly).
  */
 LZ4LIB_API int LZ4_sizeofStateHC(void);
-LZ4LIB_API int LZ4_compress_HC_extStateHC(void* stateHC, const char* src, char* dst, int srcSize, int maxDstSize, int compressionLevel);
+LZ4LIB_API int LZ4_compress_HC_extStateHC(void* __sized_by(LZ4_STREAMHC_MINSIZE) stateHC, const char* LZ4_NULLABLE __counted_by(srcSize) src, char* __counted_by(maxDstSize) dst, int srcSize, int maxDstSize, int compressionLevel);
 
 
 /*! LZ4_compress_HC_destSize() : v1.9.0+
@@ -91,8 +95,8 @@ LZ4LIB_API int LZ4_compress_HC_extStateHC(void* stateHC, const char* src, char* 
  *           or 0 if compression fails.
  * `srcSizePtr` : on success, *srcSizePtr is updated to indicate how much bytes were read from `src`
  */
-LZ4LIB_API int LZ4_compress_HC_destSize(void* stateHC,
-                                  const char* src, char* dst,
+LZ4LIB_API int LZ4_compress_HC_destSize(void* __sized_by(LZ4_STREAMHC_MINSIZE) stateHC,
+                                  const char* __counted_by(*srcSizePtr) src, char* __counted_by(targetDstSize) dst,
                                         int* srcSizePtr, int targetDstSize,
                                         int compressionLevel);
 
@@ -109,8 +113,8 @@ LZ4LIB_API int LZ4_compress_HC_destSize(void* stateHC,
  *  A same state can be used multiple times consecutively,
  *  starting with LZ4_resetStreamHC_fast() to start a new stream of blocks.
  */
-LZ4LIB_API LZ4_streamHC_t* LZ4_createStreamHC(void);
-LZ4LIB_API int             LZ4_freeStreamHC (LZ4_streamHC_t* streamHCPtr);
+LZ4LIB_API LZ4_streamHC_t* LZ4_NULLABLE LZ4_createStreamHC(void);
+LZ4LIB_API int             LZ4_freeStreamHC (LZ4_streamHC_t* _Owned LZ4_NULLABLE streamHCPtr);
 
 /*
   These functions compress data in successive blocks of any size,
@@ -158,10 +162,10 @@ LZ4LIB_API int             LZ4_freeStreamHC (LZ4_streamHC_t* streamHCPtr);
 */
 
 LZ4LIB_API void LZ4_resetStreamHC_fast(LZ4_streamHC_t* streamHCPtr, int compressionLevel);   /* v1.9.0+ */
-LZ4LIB_API int  LZ4_loadDictHC (LZ4_streamHC_t* streamHCPtr, const char* dictionary, int dictSize);
+LZ4LIB_API int  LZ4_loadDictHC (LZ4_streamHC_t* streamHCPtr, const char* LZ4_NULLABLE __counted_by(dictSize) dictionary, int dictSize);
 
 LZ4LIB_API int LZ4_compress_HC_continue (LZ4_streamHC_t* streamHCPtr,
-                                   const char* src, char* dst,
+                                   const char* LZ4_NULLABLE __counted_by(srcSize) src, char* __counted_by(maxDstSize) dst,
                                          int srcSize, int maxDstSize);
 
 /*! LZ4_compress_HC_continue_destSize() : v1.9.0+
@@ -175,7 +179,7 @@ LZ4LIB_API int LZ4_compress_HC_continue (LZ4_streamHC_t* streamHCPtr,
  *           Note that this function may not consume the entire input.
  */
 LZ4LIB_API int LZ4_compress_HC_continue_destSize(LZ4_streamHC_t* LZ4_streamHCPtr,
-                                           const char* src, char* dst,
+                                           const char* __counted_by(*srcSizePtr) src, char* __counted_by(targetDstSize) dst,
                                                  int* srcSizePtr, int targetDstSize);
 
 /*! LZ4_saveDictHC():
@@ -185,7 +189,7 @@ LZ4LIB_API int LZ4_compress_HC_continue_destSize(LZ4_streamHC_t* LZ4_streamHCPtr
  * To this end, let's remind that (NULL,0) is valid, 
  * but (NULL,!0) is not, and will result in a segfault (or assert() depending on compilation mode).
  */
-LZ4LIB_API int LZ4_saveDictHC (LZ4_streamHC_t* streamHCPtr, char* safeBuffer, int maxDictSize);
+LZ4LIB_API int LZ4_saveDictHC (LZ4_streamHC_t* streamHCPtr, char* LZ4_NULLABLE __counted_by(maxDictSize) safeBuffer, int maxDictSize);
 
 
 /*! LZ4_attach_HC_dictionary() : stable since v1.10.0
@@ -214,7 +218,7 @@ LZ4LIB_API int LZ4_saveDictHC (LZ4_streamHC_t* streamHCPtr, char* safeBuffer, in
  */
 LZ4LIB_API void
 LZ4_attach_HC_dictionary(LZ4_streamHC_t* working_stream,
-                   const LZ4_streamHC_t* dictionary_stream);
+                   const LZ4_streamHC_t* LZ4_NULLABLE dictionary_stream);
 
 
 /*^**********************************************
@@ -246,22 +250,24 @@ struct LZ4HC_CCtx_internal
 {
     LZ4_u32 hashTable[LZ4HC_HASHTABLESIZE];
     LZ4_u16 chainTable[LZ4HC_MAXD];
-    const LZ4_byte* end;     /* next block here to continue on current prefix */
-    const LZ4_byte* prefixStart;  /* Indexes relative to this position */
-    const LZ4_byte* dictStart; /* alternate reference for extDict */
+    const LZ4_byte* _Unchecked LZ4_NULLABLE __unsafe_indexable end;     /* next block here to continue on current prefix */
+    const LZ4_byte* _Unchecked LZ4_NULLABLE __unsafe_indexable prefixStart;  /* Indexes relative to this position */
+    const LZ4_byte* _Unchecked LZ4_NULLABLE __unsafe_indexable dictStart; /* alternate reference for extDict */
     LZ4_u32 dictLimit;       /* below that point, need extDict */
     LZ4_u32 lowLimit;        /* below that point, no more history */
     LZ4_u32 nextToUpdate;    /* index from which to continue dictionary update */
     short   compressionLevel;
     LZ4_i8  favorDecSpeed;   /* favor decompression speed if this flag set,
                                 otherwise, favor compression ratio */
-    const LZ4HC_CCtx_internal* dictCtx;
+    const LZ4HC_CCtx_internal* _Unchecked LZ4_NULLABLE __unsafe_indexable dictCtx;
     LZ4_i8  hasWorkspace;    /* the state is followed by the temporary buffer of levels >= 10 (LZ4_STREAMHC_EXTSIZE) */
 };
 
-#define LZ4_STREAMHC_MINSIZE  262200  /* static size, for inter-version compatibility */
+/* Safe C port: was a union with `char minStateSize[LZ4_STREAMHC_MINSIZE]`, which only
+ * fixed the size; a union of bytes and a struct holding pointers is rejected (bytes
+ * written through one member could forge the pointers). LZ4HC_CCtx_internal is
+ * exactly LZ4_STREAMHC_MINSIZE bytes on 64-bit targets (checked in lz4hc.c). */
 union LZ4_streamHC_u {
-    char minStateSize[LZ4_STREAMHC_MINSIZE];
     LZ4HC_CCtx_internal internal_donotuse;
 }; /* previously typedef'd to LZ4_streamHC_t */
 
@@ -282,7 +288,7 @@ union LZ4_streamHC_u {
  * Required before first use of a statically allocated LZ4_streamHC_t.
  * Before v1.9.0 : use LZ4_resetStreamHC() instead
  */
-LZ4LIB_API LZ4_streamHC_t* LZ4_initStreamHC(void* buffer, size_t size);
+LZ4LIB_API LZ4_streamHC_t* LZ4_NULLABLE LZ4_initStreamHC(void* LZ4_NULLABLE __sized_by(size) buffer, size_t size);
 
 
 /*-************************************
@@ -389,8 +395,8 @@ LZ4LIB_STATIC_API void LZ4_resetStreamHC_fast(
  *  call to LZ4_initStreamHC().
  */
 LZ4LIB_STATIC_API int LZ4_compress_HC_extStateHC_fastReset (
-    void* state,
-    const char* src, char* dst,
+    void* __sized_by(LZ4_STREAMHC_MINSIZE) state,
+    const char* LZ4_NULLABLE __counted_by(srcSize) src, char* __counted_by(dstCapacity) dst,
     int srcSize, int dstCapacity,
     int compressionLevel);
 

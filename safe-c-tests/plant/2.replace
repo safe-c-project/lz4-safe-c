@@ -1,0 +1,1 @@
+                    } else if ((ip+ll != iend) || (cpy > oend + 1)) {   /* PLANTED: off by one, last literals may end 1 byte past the output */
