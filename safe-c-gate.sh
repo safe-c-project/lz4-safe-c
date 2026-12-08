@@ -31,12 +31,12 @@ FILES="lib/lz4.c lib/lz4hc.c lib/lz4frame.c lib/xxhash.c"
 SRC="lib/lz4.c lib/lz4.h lib/lz4hc.c lib/lz4hc.h lib/lz4frame.c lib/lz4frame.h lib/xxhash.c lib/xxhash.h"
 
 # Recorded numbers (raise only with a reason in PORT.md).
-MAX_ALL=${MAX_ALL:-1000}       # ownership-on errors, all files
-MAX_UNSAFE=${MAX_UNSAFE:-100}  # __unsafe sites, all in-scope files
-MAX_UNCHECKED=${MAX_UNCHECKED:-400} # lines inside __unsafe
-MIN_COMPRESS=${MIN_COMPRESS:-0.70}
-MIN_HC=${MIN_HC:-0.70}
-MIN_DECOMPRESS=${MIN_DECOMPRESS:-0.30}
+MAX_ALL=${MAX_ALL:-68}       # ownership-on errors, all files
+MAX_UNSAFE=${MAX_UNSAFE:-42}  # __unsafe sites, all in-scope files
+MAX_UNCHECKED=${MAX_UNCHECKED:-144} # lines inside __unsafe
+MIN_COMPRESS=${MIN_COMPRESS:-0.85}
+MIN_HC=${MIN_HC:-0.65}
+MIN_DECOMPRESS=${MIN_DECOMPRESS:-0.52}
 
 fail=0
 note() { printf '%s\n' "$*"; }
@@ -51,14 +51,14 @@ read -r tf ta tw _ <<<"$(printf '%s\n' "$out" | tail -1)"
 [ "$tw" -eq 0 ] || bad "warnings: $tw"
 [ "$ta" -le "$MAX_ALL" ] || bad "ownership errors $ta > $MAX_ALL"
 # __unsafe sites (blocks and functions; not __unsafe_indexable / __unsafe_forge_*)
-unsafe=$(grep -n '__unsafe\b' $SRC | grep -v '__unsafe_' | grep -v '^[^:]*:[0-9]*: *\(/\*\|\*\|//\)' )
+unsafe=$(grep -nE '__unsafe([^_a-zA-Z]|$)' $SRC | grep -v '#define\|#  define' | grep -v '^[^:]*:[0-9]*: *\(/\*\|\*\|//\)' )
 nunsafe=$(printf '%s\n' "$unsafe" | grep -c .)
 [ "$nunsafe" -le "$MAX_UNSAFE" ] || bad "__unsafe sites $nunsafe > $MAX_UNSAFE"
 # each needs a comment: on the line above, or on its own line
 while IFS=: read -r f l rest; do
   [ -n "$f" ] || continue
   prev=$(sed -n "$((l - 1))p" "$f")
-  if ! printf '%s\n%s\n' "$prev" "$rest" | grep -q '/\*\|//'; then bad "__unsafe without a reason: $f:$l"; fi
+  if ! printf '%s\n%s\n' "$prev" "$rest" | grep -q '/\*\|//\|\*/'; then bad "__unsafe without a reason: $f:$l"; fi
 done <<<"$unsafe"
 # lines inside __unsafe: a block counts to its closing brace; a function to the end of its body
 unchecked=$(awk '

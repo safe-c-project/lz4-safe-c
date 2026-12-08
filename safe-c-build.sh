@@ -24,7 +24,7 @@ mkdir -p "$B"
   { echo "FAIL: worktree $BASE"; exit 1; }
 
 # upstream's test flags (tests/Makefile), with asserts on (LZ4_DEBUG=1)
-TFLAGS="-g -DLZ4_DEBUG=1 -DXXH_NAMESPACE=LZ4_ -DLZ4_STATIC_LINKING_ONLY -DLZ4_HC_STATIC_LINKING_ONLY -DLZ4F_STATIC_LINKING_ONLY"
+TFLAGS="-g -DLZ4_DEBUG=1 -DXXH_NAMESPACE=LZ4_"
 WFLAGS="-Wall -Wextra -Wundef -Wcast-qual -Wshadow -Wstrict-prototypes -Wpointer-arith"
 LIBS="lz4 lz4hc lz4frame xxhash lz4file"
 fail=0
