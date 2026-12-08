@@ -349,16 +349,16 @@ typedef enum { ctxNone, ctxFast, ctxHC } LZ4F_CtxType_e;
 
 struct LZ4F_CDict_s {
     LZ4F_CustomMem cmem;
-    BYTE* LZ4F_NULLABLE dictContent;   /* kept only to be freed */
-    LZ4_stream_t* LZ4F_NULLABLE fastCtx;
-    LZ4_streamHC_t* LZ4F_NULLABLE HCCtx;
+    BYTE* _Owned LZ4F_NULLABLE dictContent;   /* kept only to be freed */
+    LZ4_stream_t* _Owned LZ4F_NULLABLE fastCtx;
+    LZ4_streamHC_t* _Owned LZ4F_NULLABLE HCCtx;
 }; /* typedef'd to LZ4F_CDict within lz4frame_static.h */
 
 /* inner LZ4 state of a cctx (or of a worker), fast or HC : its memory, and its typed view once initialized.
  * Safe C port : was a `void*`, cast to the state type at each use. */
 typedef struct {
     size_t size;
-    BYTE* LZ4F_NULLABLE __counted_by(size) mem;
+    BYTE* _Owned LZ4F_NULLABLE __counted_by(size) mem;
     LZ4_stream_t*   LZ4F_NULLABLE fast;   /* @mem initialized by LZ4_initStream() (ctxFast), or NULL */
     LZ4_streamHC_t* LZ4F_NULLABLE hc;     /* @mem initialized by LZ4_initStreamHC() (ctxHC), or NULL */
 } LZ4F_lz4State_t;
@@ -372,7 +372,7 @@ typedef struct LZ4F_cctx_s
     const LZ4F_CDict* LZ4F_NULLABLE cdict;
     size_t maxBlockSize;
     size_t tmpBuffCapacity;
-    BYTE*  LZ4F_NULLABLE __counted_by(tmpBuffCapacity) tmpBuff;    /* internal buffer, for streaming */
+    BYTE* _Owned  LZ4F_NULLABLE __counted_by(tmpBuffCapacity) tmpBuff;    /* internal buffer, for streaming */
     size_t tmpInPos;   /* starting position of data to compress within internal buffer (tmpIn = tmpBuff + tmpInPos) */
     size_t tmpInSize;  /* amount of data to compress after tmpIn */
     U64    totalInSize;
@@ -380,7 +380,7 @@ typedef struct LZ4F_cctx_s
     LZ4F_lz4State_t lz4Ctx;   /* lz4Ctx.size : sized for none, lz4 ctx or lz4hc ctx (LZ4F_sizeofLZ4State()) */
     U16    lz4CtxType;  /* in use as: 0 = none, 1 = lz4 ctx, 2 = lz4hc ctx */
     LZ4F_BlockCompressMode_e  blockCompressMode;
-    struct LZ4F_mtCtx_s* LZ4F_NULLABLE mt;   /* multi-threading resources, kept across frames; NULL when never needed */
+    struct LZ4F_mtCtx_s* _Owned LZ4F_NULLABLE mt;   /* multi-threading resources, kept across frames; NULL when never needed */
     U32    mtActive;   /* current frame is cut into jobs (prefs.nbWorkers >= 1) */
     /* LZ4F_flush() and LZ4F_compressEnd() : output not fitting into dstBuffer yet, see LZ4F_emitPending() */
     U32    flushStage; /* 0 : none ; 1 : flush point set, emitting ; LZ4F_compressEnd() only : 2 : footer ; 3 : completed */
@@ -388,12 +388,12 @@ typedef struct LZ4F_cctx_s
     size_t pendingPos;     /* remaining output starts there */
     size_t pendingSize;
     size_t stageCapacity;
-    BYTE*  LZ4F_NULLABLE __counted_by(stageCapacity) stageBuff;  /* a block not fitting into dstBuffer : allocated on first need */
+    BYTE* _Owned  LZ4F_NULLABLE __counted_by(stageCapacity) stageBuff;  /* a block not fitting into dstBuffer : allocated on first need */
     BYTE   footer[8];  /* endMark + optional content checksum */
     /* raw dictionary (LZ4F_compressBegin_usingDict()) digested for current frame, then employed as a CDict */
     struct LZ4F_CDict_s rawDict;   /* fastCtx or HCCtx, the other one NULL ; no dictContent : not owned */
-    LZ4_stream_t*   LZ4F_NULLABLE rawDictFast;   /* allocated on first need */
-    LZ4_streamHC_t* LZ4F_NULLABLE rawDictHC;     /* allocated on first need */
+    LZ4_stream_t* _Owned   LZ4F_NULLABLE rawDictFast;   /* allocated on first need */
+    LZ4_streamHC_t* _Owned LZ4F_NULLABLE rawDictHC;     /* allocated on first need */
 } LZ4F_cctx_t;
 
 /* multi-threaded compression, see LZ4F_preferences_t.nbWorkers */
@@ -1989,7 +1989,7 @@ static void LZ4F_pool_waitAny(LZ4F_pool_t* LZ4F_NULLABLE pool, unsigned nbDone) 
 /* an input buffer of jobs (LZ4F_MT_PREFIX_SIZE + jobSize) */
 typedef struct {
     size_t capacity;
-    BYTE* LZ4F_NULLABLE __counted_by(capacity) buff;
+    BYTE* _Owned LZ4F_NULLABLE __counted_by(capacity) buff;
 } LZ4F_mtBuff_t;
 
 struct LZ4F_mtJob_s {
@@ -2002,7 +2002,7 @@ struct LZ4F_mtJob_s {
     size_t prefixSize;
     unsigned inBuff;     /* 1 + index of input buffer within mt->inBuffs[], when content is copied : 0 when read in place */
     size_t outCapacity;
-    BYTE* LZ4F_NULLABLE __counted_by(outCapacity) outBuff;   /* compressed blocks */
+    BYTE* _Owned LZ4F_NULLABLE __counted_by(outCapacity) outBuff;   /* compressed blocks */
     LZ4F_BlockCompressMode_e mode;   /* LZ4B_UNCOMPRESSED : uncompressed input (LZ4F_compressOptions_t.uncompressed) */
     size_t cSize;        /* result : compressed size, or error code */
     int done;            /* result available (protected by pool's lock) */
@@ -2013,16 +2013,16 @@ struct LZ4F_mtCtx_s {
     LZ4F_pool_t* LZ4F_NULLABLE pool;   /* NULL without multi-threading support (jobs run within the calling thread), or after a failed creation */
     unsigned poolRequested;  /* nbWorkers requested when pool was created : threads are started on demand, up to it */
     unsigned nbStates;       /* capacity of states[] */
-    LZ4F_lz4State_t* LZ4F_NULLABLE __counted_by(nbStates) states;   /* one LZ4 state per worker (allocated when it starts) ; states[0] : cctx's own state, without pool */
+    LZ4F_lz4State_t* _Owned LZ4F_NULLABLE __counted_by(nbStates) states;   /* one LZ4 state per worker (allocated when it starts) ; states[0] : jobs run by the calling thread */
     LZ4F_CtxType_e statesType;
     unsigned nbJobSlots;
-    LZ4F_mtJob_t* LZ4F_NULLABLE __counted_by(nbJobSlots) jobs;   /* ring buffer of job slots, for the maximum nb of threads : outBuff allocated on first use */
+    LZ4F_mtJob_t* _Owned LZ4F_NULLABLE __counted_by(nbJobSlots) jobs;   /* ring buffer of job slots, for the maximum nb of threads : outBuff allocated on first use */
     size_t inCapacity;       /* of each input buffer */
     size_t outCapacity;      /* of each outBuff */
     /* input buffers are only needed until their job is compressed : they are shared by job slots */
     unsigned maxInBuffs;     /* capacity of inBuffs[] and inFree[] : one per thread, plus the one being filled */
-    LZ4F_mtBuff_t* LZ4F_NULLABLE __counted_by(maxInBuffs) inBuffs;   /* all allocated input buffers (nbInBuffs) */
-    unsigned* LZ4F_NULLABLE __counted_by(maxInBuffs) inFree;         /* free input buffers (stack of 1 + index) */
+    LZ4F_mtBuff_t* _Owned LZ4F_NULLABLE __counted_by(maxInBuffs) inBuffs;   /* all allocated input buffers (nbInBuffs) */
+    unsigned* _Owned LZ4F_NULLABLE __counted_by(maxInBuffs) inFree;         /* free input buffers (stack of 1 + index) */
     unsigned nbInBuffs;
     unsigned nbInFree;
     unsigned oldest;         /* oldest submitted job, not emitted yet */
@@ -2151,7 +2151,7 @@ static void LZ4F_mt_addHistory(LZ4F_mtCtx_t* mt, const BYTE* __counted_by(size) 
 }
 
 /* submits the job being filled : to worker threads,
- * or, @inCallingThread, runs it right away with the cctx's own state (states[0], unused by workers) */
+ * or, @inCallingThread, runs it right away with states[0], unused by workers */
 static void LZ4F_mt_submit_internal(LZ4F_mtCtx_t* mt, int inCallingThread)
 {
     LZ4F_mtJob_t* const job = LZ4F_mt_fillingSlot(mt);
@@ -2289,7 +2289,7 @@ static void LZ4F_mt_freeStates(LZ4F_mtCtx_t* mt, LZ4F_CustomMem cmem)
     LZ4F_lz4State_t* const states = mt->states;
     if (states != NULL) {
         unsigned n;
-        for (n = 1; n < mt->nbStates; n++) LZ4F_freeLZ4State(&states[n], cmem);   /* states[0] belongs to cctx ; NULL : not allocated */
+        for (n = 0; n < mt->nbStates; n++) LZ4F_freeLZ4State(&states[n], cmem);   /* NULL : not allocated */
     }
     LZ4F_free(LZ4F_ADDR(states), cmem);
     mt->states = NULL;
@@ -2352,7 +2352,7 @@ static size_t LZ4F_mt_sizeof(const LZ4F_mtCtx_t* LZ4F_NULLABLE mt)
          + (mt->pool ? LZ4F_pool_sizeof(mt->pool) : 0);
     states = mt->states;
     if (states != NULL)
-        for (n = 1; n < mt->nbStates; n++) if (states[n].mem != NULL) size += LZ4F_sizeofLZ4State(mt->statesType);
+        for (n = 0; n < mt->nbStates; n++) if (states[n].mem != NULL) size += LZ4F_sizeofLZ4State(mt->statesType);
     jobs = mt->jobs;
     if (jobs != NULL)
         for (n = 0; n < mt->nbJobSlots; n++) if (jobs[n].outBuff != NULL) size += mt->outCapacity;
@@ -2417,10 +2417,9 @@ static size_t LZ4F_mt_begin(LZ4F_cctx_t* cctx)
         for (n = 1; n <= nbThreads; n++)   /* threads already started (previous frames) */
             RETURN_ERROR_IF(!LZ4F_mt_allocState(mt, n, cctx->prefs.compressionLevel), allocation_failed);
     }
-    {   LZ4F_lz4State_t* const states = mt->states;
-        RETURN_ERROR_IF(states == NULL, allocation_failed);
-        states[0] = cctx->lz4Ctx;   /* not owned : states[0] is never freed by mt */
-    }
+    /* states[0] : jobs run by the calling thread. Safe C port : was the cctx's own state, shared ;
+     * a state of its own instead (same output : jobs don't depend on their state's history) */
+    RETURN_ERROR_IF(!LZ4F_mt_allocState(mt, 0, cctx->prefs.compressionLevel), allocation_failed);
 
     /* job slots (outputs allocated on first use) */
     if (mt->nbJobSlots != nbJobSlots) {
@@ -3003,10 +3002,10 @@ struct LZ4F_dctx_s {
     size_t maxBlockSize;
     size_t tmpOutBufferCapacity;
     size_t tmpInCapacity;
-    BYTE*  LZ4F_NULLABLE __counted_by(tmpInCapacity) tmpIn;
+    BYTE* _Owned  LZ4F_NULLABLE __counted_by(tmpInCapacity) tmpIn;
     size_t tmpInSize;
     size_t tmpInTarget;
-    BYTE*  LZ4F_NULLABLE __counted_by(tmpOutBufferCapacity) tmpOutBuffer;
+    BYTE* _Owned  LZ4F_NULLABLE __counted_by(tmpOutBufferCapacity) tmpOutBuffer;
     /* history of linked blocks : within tmpOutBuffer, within output of previous calls (stableDst) or of this call,
      * or the dictionary : the API requires it to remain in place. Safe C port : kept across calls, see LZ4F_dictView() */
     const BYTE* _Unchecked LZ4F_NULLABLE __unsafe_indexable dict;
