@@ -102,19 +102,24 @@
 /* *************************************
 *  Includes & Memory related functions
 ***************************************/
-/*! Modify the local functions below should you wish to use some other memory routines
-*   for malloc(), free() */
+/* malloc() and free() are called directly: Safe C tracks the owner they return and take */
 #include <stdlib.h>
-static void* XXH_malloc(size_t s) { return malloc(s); }
-static void  XXH_free  (void* p)  { free(p); }
-/*! and for memcpy() */
-#include <string.h>
-static void* XXH_memcpy(void* dest, const void* src, size_t size) { return memcpy(dest,src,size); }
-
+#include <string.h>   /* memcpy */
 #include <assert.h>   /* assert */
 
 #define XXH_STATIC_LINKING_ONLY
 #include "xxhash.h"
+
+/* Safe C (-fsafe-c) bounds; other compilers see nothing. */
+#if defined(__SAFE_C__)
+#  define XXH_COUNTED_BY(n) __counted_by(n)
+#  define XXH_SIZED_BY(n)   __sized_by(n)
+#else
+#  define XXH_COUNTED_BY(n)
+#  define XXH_SIZED_BY(n)
+#endif
+
+static void XXH_memcpy(void* XXH_SIZED_BY(size) dest, const void* XXH_SIZED_BY(size) src, size_t size) { memcpy(dest,src,size); }
 
 
 /* *************************************
@@ -154,12 +159,29 @@ static void* XXH_memcpy(void* dest, const void* src, size_t size) { return memcp
 # endif
 #endif
 
-#if (defined(XXH_FORCE_MEMORY_ACCESS) && (XXH_FORCE_MEMORY_ACCESS==2))
+/* XXH_bytes() : the caller's input, passed as `void*` with its length, as bytes.
+ * Safe C: NULL (valid with len 0) becomes an empty buffer. Other compilers: a cast. */
+#if defined(__SAFE_C__)
+static const BYTE* __counted_by(len)
+XXH_bytes(const void* _Nullable __sized_by_or_null(len) input, size_t len)
+{
+    static const BYTE XXH_noBytes[1] = { 0 };
+    /* the end of XXH_noBytes has 0 bytes after it, so a NULL input with len > 0 traps here */
+    if (input == NULL) return XXH_noBytes + 1;
+    /* viewing len bytes of the caller's buffer, whose size the parameter's bounds check, as bytes */
+    __unsafe { return __unsafe_forge_bidi_indexable(const BYTE*, input, len); }
+}
+#else
+#  define XXH_bytes(input, len) ((const BYTE*)(input))
+#endif
+
+/* Safe C reads every lane through memcpy, so the direct-access variants are not used there. */
+#if !defined(__SAFE_C__) && (defined(XXH_FORCE_MEMORY_ACCESS) && (XXH_FORCE_MEMORY_ACCESS==2))
 
 /* Force direct memory access. Only works on CPU which support unaligned memory access in hardware */
 static U32 XXH_read32(const void* memPtr) { return *(const U32*) memPtr; }
 
-#elif (defined(XXH_FORCE_MEMORY_ACCESS) && (XXH_FORCE_MEMORY_ACCESS==1))
+#elif !defined(__SAFE_C__) && (defined(XXH_FORCE_MEMORY_ACCESS) && (XXH_FORCE_MEMORY_ACCESS==1))
 
 /* __pack instructions are safer, but compiler specific, hence potentially problematic for some compilers */
 /* currently only defined for gcc and icc */
@@ -171,7 +193,7 @@ static U32 XXH_read32(const void* ptr) { return ((const unalign*)ptr)->u32; }
 /* portable and safe solution. Generally efficient.
  * see : http://stackoverflow.com/a/32095106/646947
  */
-static U32 XXH_read32(const void* memPtr)
+static U32 XXH_read32(const void* XXH_SIZED_BY(4) memPtr)
 {
     U32 val;
     memcpy(&val, memPtr, sizeof(val));
@@ -231,20 +253,18 @@ static XXH_endianness XXH_isLittleEndian(void)
 *****************************/
 typedef enum { XXH_aligned, XXH_unaligned } XXH_alignment;
 
-FORCE_INLINE U32 XXH_readLE32_align(const void* ptr, XXH_endianness endian, XXH_alignment align)
+FORCE_INLINE U32 XXH_readLE32_align(const BYTE* XXH_COUNTED_BY(4) ptr, XXH_endianness endian, XXH_alignment align)
 {
-    if (align==XXH_unaligned)
-        return endian==XXH_littleEndian ? XXH_read32(ptr) : XXH_swap32(XXH_read32(ptr));
-    else
+#if defined(__SAFE_C__)
+    (void)align;   /* memcpy is as fast on aligned input */
+#else
+    if (align==XXH_aligned)
         return endian==XXH_littleEndian ? *(const U32*)ptr : XXH_swap32(*(const U32*)ptr);
+#endif
+    return endian==XXH_littleEndian ? XXH_read32(ptr) : XXH_swap32(XXH_read32(ptr));
 }
 
-FORCE_INLINE U32 XXH_readLE32(const void* ptr, XXH_endianness endian)
-{
-    return XXH_readLE32_align(ptr, endian, XXH_unaligned);
-}
-
-static U32 XXH_readBE32(const void* ptr)
+static U32 XXH_readBE32(const BYTE* XXH_COUNTED_BY(4) ptr)
 {
     return XXH_CPU_LITTLE_ENDIAN ? XXH_swap32(XXH_read32(ptr)) : XXH_read32(ptr);
 }
@@ -287,12 +307,25 @@ static U32 XXH32_avalanche(U32 h32)
 
 #define XXH_get32bits(p) XXH_readLE32_align(p, endian, align)
 
+/* One bounds check per 16-byte stripe (its conversion to a counted pointer)
+ * instead of one per 4-byte read. */
+FORCE_INLINE void
+XXH32_stripe(U32* v1, U32* v2, U32* v3, U32* v4, const BYTE* XXH_COUNTED_BY(16) s,
+             XXH_endianness endian, XXH_alignment align)
+{
+    *v1 = XXH32_round(*v1, XXH_readLE32_align(s, endian, align));
+    *v2 = XXH32_round(*v2, XXH_readLE32_align(s + 4, endian, align));
+    *v3 = XXH32_round(*v3, XXH_readLE32_align(s + 8, endian, align));
+    *v4 = XXH32_round(*v4, XXH_readLE32_align(s + 12, endian, align));
+}
+
+/* ptr holds the len (< 16) bytes left after the last stripe */
 static U32
-XXH32_finalize(U32 h32, const void* ptr, size_t len,
+XXH32_finalize(U32 h32, const BYTE* XXH_COUNTED_BY(len) ptr, size_t len,
                 XXH_endianness endian, XXH_alignment align)
 
 {
-    const BYTE* p = (const BYTE*)ptr;
+    const BYTE* p = ptr;
 
 #define PROCESS1               \
     h32 += (*p++) * PRIME32_5; \
@@ -349,33 +382,23 @@ XXH32_finalize(U32 h32, const void* ptr, size_t len,
 
 
 FORCE_INLINE U32
-XXH32_endian_align(const void* input, size_t len, U32 seed,
+XXH32_endian_align(const BYTE* XXH_COUNTED_BY(len) input, size_t len, U32 seed,
                     XXH_endianness endian, XXH_alignment align)
 {
-    const BYTE* p = (const BYTE*)input;
-    const BYTE* bEnd = p + len;
+    const BYTE* const p = input;
+    size_t pos = 0;
     U32 h32;
 
-#if defined(XXH_ACCEPT_NULL_INPUT_POINTER) && (XXH_ACCEPT_NULL_INPUT_POINTER>=1)
-    if (p==NULL) {
-        len=0;
-        bEnd=p=(const BYTE*)(size_t)16;
-    }
-#endif
-
     if (len>=16) {
-        const BYTE* const limit = bEnd - 15;
         U32 v1 = seed + PRIME32_1 + PRIME32_2;
         U32 v2 = seed + PRIME32_2;
         U32 v3 = seed + 0;
         U32 v4 = seed - PRIME32_1;
 
         do {
-            v1 = XXH32_round(v1, XXH_get32bits(p)); p+=4;
-            v2 = XXH32_round(v2, XXH_get32bits(p)); p+=4;
-            v3 = XXH32_round(v3, XXH_get32bits(p)); p+=4;
-            v4 = XXH32_round(v4, XXH_get32bits(p)); p+=4;
-        } while (p < limit);
+            XXH32_stripe(&v1, &v2, &v3, &v4, p + pos, endian, align);
+            pos += 16;
+        } while (len - pos >= 16);
 
         h32 = XXH_rotl32(v1, 1)  + XXH_rotl32(v2, 7)
             + XXH_rotl32(v3, 12) + XXH_rotl32(v4, 18);
@@ -385,11 +408,11 @@ XXH32_endian_align(const void* input, size_t len, U32 seed,
 
     h32 += (U32)len;
 
-    return XXH32_finalize(h32, p, len&15, endian, align);
+    return XXH32_finalize(h32, p + pos, len - pos, endian, align);
 }
 
 
-XXH_PUBLIC_API unsigned int XXH32 (const void* input, size_t len, unsigned int seed)
+XXH_PUBLIC_API unsigned int XXH32 (const void* XXH_INPUT(len) input, size_t len, unsigned int seed)
 {
 #if 0
     /* Simple version, good for code maintenance, but unfortunately slow for small inputs */
@@ -399,19 +422,28 @@ XXH_PUBLIC_API unsigned int XXH32 (const void* input, size_t len, unsigned int s
     return XXH32_digest(&state);
 #else
     XXH_endianness endian_detected = (XXH_endianness)XXH_CPU_LITTLE_ENDIAN;
+    const BYTE* p;
+
+#if defined(XXH_ACCEPT_NULL_INPUT_POINTER) && (XXH_ACCEPT_NULL_INPUT_POINTER>=1)
+    if (input==NULL) {
+        static const BYTE none[1] = { 0 };
+        return XXH32_endian_align(none, 0, seed, XXH_littleEndian, XXH_aligned);
+    }
+#endif
+    p = XXH_bytes(input, len);
 
     if (XXH_FORCE_ALIGN_CHECK) {
         if ((((size_t)input) & 3) == 0) {   /* Input is 4-bytes aligned, leverage the speed benefit */
             if ((endian_detected==XXH_littleEndian) || XXH_FORCE_NATIVE_FORMAT)
-                return XXH32_endian_align(input, len, seed, XXH_littleEndian, XXH_aligned);
+                return XXH32_endian_align(p, len, seed, XXH_littleEndian, XXH_aligned);
             else
-                return XXH32_endian_align(input, len, seed, XXH_bigEndian, XXH_aligned);
+                return XXH32_endian_align(p, len, seed, XXH_bigEndian, XXH_aligned);
     }   }
 
     if ((endian_detected==XXH_littleEndian) || XXH_FORCE_NATIVE_FORMAT)
-        return XXH32_endian_align(input, len, seed, XXH_littleEndian, XXH_unaligned);
+        return XXH32_endian_align(p, len, seed, XXH_littleEndian, XXH_unaligned);
     else
-        return XXH32_endian_align(input, len, seed, XXH_bigEndian, XXH_unaligned);
+        return XXH32_endian_align(p, len, seed, XXH_bigEndian, XXH_unaligned);
 #endif
 }
 
@@ -419,13 +451,13 @@ XXH_PUBLIC_API unsigned int XXH32 (const void* input, size_t len, unsigned int s
 
 /*======   Hash streaming   ======*/
 
-XXH_PUBLIC_API XXH32_state_t* XXH32_createState(void)
+XXH_PUBLIC_API XXH32_state_t* XXH_OWNED XXH_NULLABLE XXH32_createState(void)
 {
-    return (XXH32_state_t*)XXH_malloc(sizeof(XXH32_state_t));
+    return (XXH32_state_t*)malloc(sizeof(XXH32_state_t));
 }
-XXH_PUBLIC_API XXH_errorcode XXH32_freeState(XXH32_state_t* statePtr)
+XXH_PUBLIC_API XXH_errorcode XXH32_freeState(XXH32_state_t* XXH_OWNED XXH_NULLABLE statePtr)
 {
-    XXH_free(statePtr);
+    free(statePtr);
     return XXH_OK;
 }
 
@@ -449,8 +481,59 @@ XXH_PUBLIC_API XXH_errorcode XXH32_reset(XXH32_state_t* statePtr, unsigned int s
 
 
 FORCE_INLINE XXH_errorcode
-XXH32_update_endian(XXH32_state_t* state, const void* input, size_t len, XXH_endianness endian)
+XXH32_update_endian(XXH32_state_t* state, const BYTE* XXH_COUNTED_BY(len) input, size_t len, XXH_endianness endian)
 {
+    const BYTE* const p = input;
+    BYTE* const mem = (BYTE*)state->mem32;   /* the bytes buffered between updates */
+    size_t pos = 0;
+
+    state->total_len_32 += (unsigned)len;
+    state->large_len |= (len>=16) | (state->total_len_32>=16);
+
+    if (state->memsize + len < 16)  {   /* fill in tmp buffer */
+        XXH_memcpy(mem + state->memsize, p, len);
+        state->memsize += (unsigned)len;
+        return XXH_OK;
+    }
+
+    if (state->memsize) {   /* some data left from previous update */
+        pos = 16-state->memsize;
+        XXH_memcpy(mem + state->memsize, p, pos);
+        XXH32_stripe(&state->v1, &state->v2, &state->v3, &state->v4,
+                     (const BYTE*)state->mem32, endian, XXH_aligned);
+        state->memsize = 0;
+    }
+
+    if (len - pos >= 16) {
+        U32 v1 = state->v1;
+        U32 v2 = state->v2;
+        U32 v3 = state->v3;
+        U32 v4 = state->v4;
+
+        do {
+            XXH32_stripe(&v1, &v2, &v3, &v4, p + pos, endian, XXH_unaligned);
+            pos += 16;
+        } while (len - pos >= 16);
+
+        state->v1 = v1;
+        state->v2 = v2;
+        state->v3 = v3;
+        state->v4 = v4;
+    }
+
+    if (pos < len) {
+        XXH_memcpy(state->mem32, p + pos, len - pos);
+        state->memsize = (unsigned)(len - pos);
+    }
+
+    return XXH_OK;
+}
+
+
+XXH_PUBLIC_API XXH_errorcode XXH32_update (XXH32_state_t* state_in, const void* XXH_INPUT(len) input, size_t len)
+{
+    XXH_endianness endian_detected = (XXH_endianness)XXH_CPU_LITTLE_ENDIAN;
+
     if (input==NULL)
 #if defined(XXH_ACCEPT_NULL_INPUT_POINTER) && (XXH_ACCEPT_NULL_INPUT_POINTER>=1)
         return XXH_OK;
@@ -458,68 +541,10 @@ XXH32_update_endian(XXH32_state_t* state, const void* input, size_t len, XXH_end
         return XXH_ERROR;
 #endif
 
-    {   const BYTE* p = (const BYTE*)input;
-        const BYTE* const bEnd = p + len;
-
-        state->total_len_32 += (unsigned)len;
-        state->large_len |= (len>=16) | (state->total_len_32>=16);
-
-        if (state->memsize + len < 16)  {   /* fill in tmp buffer */
-            XXH_memcpy((BYTE*)(state->mem32) + state->memsize, input, len);
-            state->memsize += (unsigned)len;
-            return XXH_OK;
-        }
-
-        if (state->memsize) {   /* some data left from previous update */
-            XXH_memcpy((BYTE*)(state->mem32) + state->memsize, input, 16-state->memsize);
-            {   const U32* p32 = state->mem32;
-                state->v1 = XXH32_round(state->v1, XXH_readLE32(p32, endian)); p32++;
-                state->v2 = XXH32_round(state->v2, XXH_readLE32(p32, endian)); p32++;
-                state->v3 = XXH32_round(state->v3, XXH_readLE32(p32, endian)); p32++;
-                state->v4 = XXH32_round(state->v4, XXH_readLE32(p32, endian));
-            }
-            p += 16-state->memsize;
-            state->memsize = 0;
-        }
-
-        if (p <= bEnd-16) {
-            const BYTE* const limit = bEnd - 16;
-            U32 v1 = state->v1;
-            U32 v2 = state->v2;
-            U32 v3 = state->v3;
-            U32 v4 = state->v4;
-
-            do {
-                v1 = XXH32_round(v1, XXH_readLE32(p, endian)); p+=4;
-                v2 = XXH32_round(v2, XXH_readLE32(p, endian)); p+=4;
-                v3 = XXH32_round(v3, XXH_readLE32(p, endian)); p+=4;
-                v4 = XXH32_round(v4, XXH_readLE32(p, endian)); p+=4;
-            } while (p<=limit);
-
-            state->v1 = v1;
-            state->v2 = v2;
-            state->v3 = v3;
-            state->v4 = v4;
-        }
-
-        if (p < bEnd) {
-            XXH_memcpy(state->mem32, p, (size_t)(bEnd-p));
-            state->memsize = (unsigned)(bEnd-p);
-        }
-    }
-
-    return XXH_OK;
-}
-
-
-XXH_PUBLIC_API XXH_errorcode XXH32_update (XXH32_state_t* state_in, const void* input, size_t len)
-{
-    XXH_endianness endian_detected = (XXH_endianness)XXH_CPU_LITTLE_ENDIAN;
-
     if ((endian_detected==XXH_littleEndian) || XXH_FORCE_NATIVE_FORMAT)
-        return XXH32_update_endian(state_in, input, len, XXH_littleEndian);
+        return XXH32_update_endian(state_in, XXH_bytes(input, len), len, XXH_littleEndian);
     else
-        return XXH32_update_endian(state_in, input, len, XXH_bigEndian);
+        return XXH32_update_endian(state_in, XXH_bytes(input, len), len, XXH_bigEndian);
 }
 
 
@@ -539,7 +564,7 @@ XXH32_digest_endian (const XXH32_state_t* state, XXH_endianness endian)
 
     h32 += state->total_len_32;
 
-    return XXH32_finalize(h32, state->mem32, state->memsize, endian, XXH_aligned);
+    return XXH32_finalize(h32, (const BYTE*)state->mem32, state->memsize, endian, XXH_aligned);
 }
 
 
@@ -571,7 +596,7 @@ XXH_PUBLIC_API void XXH32_canonicalFromHash(XXH32_canonical_t* dst, XXH32_hash_t
 
 XXH_PUBLIC_API XXH32_hash_t XXH32_hashFromCanonical(const XXH32_canonical_t* src)
 {
-    return XXH_readBE32(src);
+    return XXH_readBE32(src->digest);
 }
 
 
@@ -597,12 +622,12 @@ XXH_PUBLIC_API XXH32_hash_t XXH32_hashFromCanonical(const XXH32_canonical_t* src
 #endif
 
 
-#if (defined(XXH_FORCE_MEMORY_ACCESS) && (XXH_FORCE_MEMORY_ACCESS==2))
+#if !defined(__SAFE_C__) && (defined(XXH_FORCE_MEMORY_ACCESS) && (XXH_FORCE_MEMORY_ACCESS==2))
 
 /* Force direct memory access. Only works on CPU which support unaligned memory access in hardware */
 static U64 XXH_read64(const void* memPtr) { return *(const U64*) memPtr; }
 
-#elif (defined(XXH_FORCE_MEMORY_ACCESS) && (XXH_FORCE_MEMORY_ACCESS==1))
+#elif !defined(__SAFE_C__) && (defined(XXH_FORCE_MEMORY_ACCESS) && (XXH_FORCE_MEMORY_ACCESS==1))
 
 /* __pack instructions are safer, but compiler specific, hence potentially problematic for some compilers */
 /* currently only defined for gcc and icc */
@@ -615,7 +640,7 @@ static U64 XXH_read64(const void* ptr) { return ((const unalign64*)ptr)->u64; }
  * see : http://stackoverflow.com/a/32095106/646947
  */
 
-static U64 XXH_read64(const void* memPtr)
+static U64 XXH_read64(const void* XXH_SIZED_BY(8) memPtr)
 {
     U64 val;
     memcpy(&val, memPtr, sizeof(val));
@@ -642,20 +667,18 @@ static U64 XXH_swap64 (U64 x)
 }
 #endif
 
-FORCE_INLINE U64 XXH_readLE64_align(const void* ptr, XXH_endianness endian, XXH_alignment align)
+FORCE_INLINE U64 XXH_readLE64_align(const BYTE* XXH_COUNTED_BY(8) ptr, XXH_endianness endian, XXH_alignment align)
 {
-    if (align==XXH_unaligned)
-        return endian==XXH_littleEndian ? XXH_read64(ptr) : XXH_swap64(XXH_read64(ptr));
-    else
+#if defined(__SAFE_C__)
+    (void)align;   /* memcpy is as fast on aligned input */
+#else
+    if (align==XXH_aligned)
         return endian==XXH_littleEndian ? *(const U64*)ptr : XXH_swap64(*(const U64*)ptr);
+#endif
+    return endian==XXH_littleEndian ? XXH_read64(ptr) : XXH_swap64(XXH_read64(ptr));
 }
 
-FORCE_INLINE U64 XXH_readLE64(const void* ptr, XXH_endianness endian)
-{
-    return XXH_readLE64_align(ptr, endian, XXH_unaligned);
-}
-
-static U64 XXH_readBE64(const void* ptr)
+static U64 XXH_readBE64(const BYTE* XXH_COUNTED_BY(8) ptr)
 {
     return XXH_CPU_LITTLE_ENDIAN ? XXH_swap64(XXH_read64(ptr)) : XXH_read64(ptr);
 }
@@ -698,11 +721,24 @@ static U64 XXH64_avalanche(U64 h64)
 
 #define XXH_get64bits(p) XXH_readLE64_align(p, endian, align)
 
+/* One bounds check per 32-byte stripe (its conversion to a counted pointer)
+ * instead of one per 8-byte read. */
+FORCE_INLINE void
+XXH64_stripe(U64* v1, U64* v2, U64* v3, U64* v4, const BYTE* XXH_COUNTED_BY(32) s,
+             XXH_endianness endian, XXH_alignment align)
+{
+    *v1 = XXH64_round(*v1, XXH_readLE64_align(s, endian, align));
+    *v2 = XXH64_round(*v2, XXH_readLE64_align(s + 8, endian, align));
+    *v3 = XXH64_round(*v3, XXH_readLE64_align(s + 16, endian, align));
+    *v4 = XXH64_round(*v4, XXH_readLE64_align(s + 24, endian, align));
+}
+
+/* ptr holds the len (< 32) bytes left after the last stripe */
 static U64
-XXH64_finalize(U64 h64, const void* ptr, size_t len,
+XXH64_finalize(U64 h64, const BYTE* XXH_COUNTED_BY(len) ptr, size_t len,
                XXH_endianness endian, XXH_alignment align)
 {
-    const BYTE* p = (const BYTE*)ptr;
+    const BYTE* p = ptr;
 
 #define PROCESS1_64            \
     h64 ^= (*p++) * PRIME64_5; \
@@ -808,33 +844,23 @@ XXH64_finalize(U64 h64, const void* ptr, size_t len,
 }
 
 FORCE_INLINE U64
-XXH64_endian_align(const void* input, size_t len, U64 seed,
+XXH64_endian_align(const BYTE* XXH_COUNTED_BY(len) input, size_t len, U64 seed,
                 XXH_endianness endian, XXH_alignment align)
 {
-    const BYTE* p = (const BYTE*)input;
-    const BYTE* bEnd = p + len;
+    const BYTE* const p = input;
+    size_t pos = 0;
     U64 h64;
 
-#if defined(XXH_ACCEPT_NULL_INPUT_POINTER) && (XXH_ACCEPT_NULL_INPUT_POINTER>=1)
-    if (p==NULL) {
-        len=0;
-        bEnd=p=(const BYTE*)(size_t)32;
-    }
-#endif
-
     if (len>=32) {
-        const BYTE* const limit = bEnd - 32;
         U64 v1 = seed + PRIME64_1 + PRIME64_2;
         U64 v2 = seed + PRIME64_2;
         U64 v3 = seed + 0;
         U64 v4 = seed - PRIME64_1;
 
         do {
-            v1 = XXH64_round(v1, XXH_get64bits(p)); p+=8;
-            v2 = XXH64_round(v2, XXH_get64bits(p)); p+=8;
-            v3 = XXH64_round(v3, XXH_get64bits(p)); p+=8;
-            v4 = XXH64_round(v4, XXH_get64bits(p)); p+=8;
-        } while (p<=limit);
+            XXH64_stripe(&v1, &v2, &v3, &v4, p + pos, endian, align);
+            pos += 32;
+        } while (len - pos >= 32);
 
         h64 = XXH_rotl64(v1, 1) + XXH_rotl64(v2, 7) + XXH_rotl64(v3, 12) + XXH_rotl64(v4, 18);
         h64 = XXH64_mergeRound(h64, v1);
@@ -848,11 +874,11 @@ XXH64_endian_align(const void* input, size_t len, U64 seed,
 
     h64 += (U64) len;
 
-    return XXH64_finalize(h64, p, len, endian, align);
+    return XXH64_finalize(h64, p + pos, len - pos, endian, align);
 }
 
 
-XXH_PUBLIC_API unsigned long long XXH64 (const void* input, size_t len, unsigned long long seed)
+XXH_PUBLIC_API unsigned long long XXH64 (const void* XXH_INPUT(len) input, size_t len, unsigned long long seed)
 {
 #if 0
     /* Simple version, good for code maintenance, but unfortunately slow for small inputs */
@@ -862,31 +888,40 @@ XXH_PUBLIC_API unsigned long long XXH64 (const void* input, size_t len, unsigned
     return XXH64_digest(&state);
 #else
     XXH_endianness endian_detected = (XXH_endianness)XXH_CPU_LITTLE_ENDIAN;
+    const BYTE* p;
+
+#if defined(XXH_ACCEPT_NULL_INPUT_POINTER) && (XXH_ACCEPT_NULL_INPUT_POINTER>=1)
+    if (input==NULL) {
+        static const BYTE none[1] = { 0 };
+        return XXH64_endian_align(none, 0, seed, XXH_littleEndian, XXH_aligned);
+    }
+#endif
+    p = XXH_bytes(input, len);
 
     if (XXH_FORCE_ALIGN_CHECK) {
         if ((((size_t)input) & 7)==0) {  /* Input is aligned, let's leverage the speed advantage */
             if ((endian_detected==XXH_littleEndian) || XXH_FORCE_NATIVE_FORMAT)
-                return XXH64_endian_align(input, len, seed, XXH_littleEndian, XXH_aligned);
+                return XXH64_endian_align(p, len, seed, XXH_littleEndian, XXH_aligned);
             else
-                return XXH64_endian_align(input, len, seed, XXH_bigEndian, XXH_aligned);
+                return XXH64_endian_align(p, len, seed, XXH_bigEndian, XXH_aligned);
     }   }
 
     if ((endian_detected==XXH_littleEndian) || XXH_FORCE_NATIVE_FORMAT)
-        return XXH64_endian_align(input, len, seed, XXH_littleEndian, XXH_unaligned);
+        return XXH64_endian_align(p, len, seed, XXH_littleEndian, XXH_unaligned);
     else
-        return XXH64_endian_align(input, len, seed, XXH_bigEndian, XXH_unaligned);
+        return XXH64_endian_align(p, len, seed, XXH_bigEndian, XXH_unaligned);
 #endif
 }
 
 /*======   Hash Streaming   ======*/
 
-XXH_PUBLIC_API XXH64_state_t* XXH64_createState(void)
+XXH_PUBLIC_API XXH64_state_t* XXH_OWNED XXH_NULLABLE XXH64_createState(void)
 {
-    return (XXH64_state_t*)XXH_malloc(sizeof(XXH64_state_t));
+    return (XXH64_state_t*)malloc(sizeof(XXH64_state_t));
 }
-XXH_PUBLIC_API XXH_errorcode XXH64_freeState(XXH64_state_t* statePtr)
+XXH_PUBLIC_API XXH_errorcode XXH64_freeState(XXH64_state_t* XXH_OWNED XXH_NULLABLE statePtr)
 {
-    XXH_free(statePtr);
+    free(statePtr);
     return XXH_OK;
 }
 
@@ -909,8 +944,57 @@ XXH_PUBLIC_API XXH_errorcode XXH64_reset(XXH64_state_t* statePtr, unsigned long 
 }
 
 FORCE_INLINE XXH_errorcode
-XXH64_update_endian (XXH64_state_t* state, const void* input, size_t len, XXH_endianness endian)
+XXH64_update_endian (XXH64_state_t* state, const BYTE* XXH_COUNTED_BY(len) input, size_t len, XXH_endianness endian)
 {
+    const BYTE* const p = input;
+    BYTE* const mem = (BYTE*)state->mem64;   /* the bytes buffered between updates */
+    size_t pos = 0;
+
+    state->total_len += len;
+
+    if (state->memsize + len < 32) {  /* fill in tmp buffer */
+        XXH_memcpy(mem + state->memsize, p, len);
+        state->memsize += (U32)len;
+        return XXH_OK;
+    }
+
+    if (state->memsize) {   /* tmp buffer is full */
+        pos = 32-state->memsize;
+        XXH_memcpy(mem + state->memsize, p, pos);
+        XXH64_stripe(&state->v1, &state->v2, &state->v3, &state->v4,
+                     (const BYTE*)state->mem64, endian, XXH_aligned);
+        state->memsize = 0;
+    }
+
+    if (len - pos >= 32) {
+        U64 v1 = state->v1;
+        U64 v2 = state->v2;
+        U64 v3 = state->v3;
+        U64 v4 = state->v4;
+
+        do {
+            XXH64_stripe(&v1, &v2, &v3, &v4, p + pos, endian, XXH_unaligned);
+            pos += 32;
+        } while (len - pos >= 32);
+
+        state->v1 = v1;
+        state->v2 = v2;
+        state->v3 = v3;
+        state->v4 = v4;
+    }
+
+    if (pos < len) {
+        XXH_memcpy(state->mem64, p + pos, len - pos);
+        state->memsize = (unsigned)(len - pos);
+    }
+
+    return XXH_OK;
+}
+
+XXH_PUBLIC_API XXH_errorcode XXH64_update (XXH64_state_t* state_in, const void* XXH_INPUT(len) input, size_t len)
+{
+    XXH_endianness endian_detected = (XXH_endianness)XXH_CPU_LITTLE_ENDIAN;
+
     if (input==NULL)
 #if defined(XXH_ACCEPT_NULL_INPUT_POINTER) && (XXH_ACCEPT_NULL_INPUT_POINTER>=1)
         return XXH_OK;
@@ -918,64 +1002,10 @@ XXH64_update_endian (XXH64_state_t* state, const void* input, size_t len, XXH_en
         return XXH_ERROR;
 #endif
 
-    {   const BYTE* p = (const BYTE*)input;
-        const BYTE* const bEnd = p + len;
-
-        state->total_len += len;
-
-        if (state->memsize + len < 32) {  /* fill in tmp buffer */
-            XXH_memcpy(((BYTE*)state->mem64) + state->memsize, input, len);
-            state->memsize += (U32)len;
-            return XXH_OK;
-        }
-
-        if (state->memsize) {   /* tmp buffer is full */
-            XXH_memcpy(((BYTE*)state->mem64) + state->memsize, input, 32-state->memsize);
-            state->v1 = XXH64_round(state->v1, XXH_readLE64(state->mem64+0, endian));
-            state->v2 = XXH64_round(state->v2, XXH_readLE64(state->mem64+1, endian));
-            state->v3 = XXH64_round(state->v3, XXH_readLE64(state->mem64+2, endian));
-            state->v4 = XXH64_round(state->v4, XXH_readLE64(state->mem64+3, endian));
-            p += 32-state->memsize;
-            state->memsize = 0;
-        }
-
-        if (p+32 <= bEnd) {
-            const BYTE* const limit = bEnd - 32;
-            U64 v1 = state->v1;
-            U64 v2 = state->v2;
-            U64 v3 = state->v3;
-            U64 v4 = state->v4;
-
-            do {
-                v1 = XXH64_round(v1, XXH_readLE64(p, endian)); p+=8;
-                v2 = XXH64_round(v2, XXH_readLE64(p, endian)); p+=8;
-                v3 = XXH64_round(v3, XXH_readLE64(p, endian)); p+=8;
-                v4 = XXH64_round(v4, XXH_readLE64(p, endian)); p+=8;
-            } while (p<=limit);
-
-            state->v1 = v1;
-            state->v2 = v2;
-            state->v3 = v3;
-            state->v4 = v4;
-        }
-
-        if (p < bEnd) {
-            XXH_memcpy(state->mem64, p, (size_t)(bEnd-p));
-            state->memsize = (unsigned)(bEnd-p);
-        }
-    }
-
-    return XXH_OK;
-}
-
-XXH_PUBLIC_API XXH_errorcode XXH64_update (XXH64_state_t* state_in, const void* input, size_t len)
-{
-    XXH_endianness endian_detected = (XXH_endianness)XXH_CPU_LITTLE_ENDIAN;
-
     if ((endian_detected==XXH_littleEndian) || XXH_FORCE_NATIVE_FORMAT)
-        return XXH64_update_endian(state_in, input, len, XXH_littleEndian);
+        return XXH64_update_endian(state_in, XXH_bytes(input, len), len, XXH_littleEndian);
     else
-        return XXH64_update_endian(state_in, input, len, XXH_bigEndian);
+        return XXH64_update_endian(state_in, XXH_bytes(input, len), len, XXH_bigEndian);
 }
 
 FORCE_INLINE U64 XXH64_digest_endian (const XXH64_state_t* state, XXH_endianness endian)
@@ -999,7 +1029,8 @@ FORCE_INLINE U64 XXH64_digest_endian (const XXH64_state_t* state, XXH_endianness
 
     h64 += (U64) state->total_len;
 
-    return XXH64_finalize(h64, state->mem64, (size_t)state->total_len, endian, XXH_aligned);
+    /* memsize == total_len % 32 : the bytes past the last full stripe */
+    return XXH64_finalize(h64, (const BYTE*)state->mem64, state->memsize, endian, XXH_aligned);
 }
 
 XXH_PUBLIC_API unsigned long long XXH64_digest (const XXH64_state_t* state_in)
@@ -1024,7 +1055,7 @@ XXH_PUBLIC_API void XXH64_canonicalFromHash(XXH64_canonical_t* dst, XXH64_hash_t
 
 XXH_PUBLIC_API XXH64_hash_t XXH64_hashFromCanonical(const XXH64_canonical_t* src)
 {
-    return XXH_readBE64(src);
+    return XXH_readBE64(src->digest);
 }
 
 #endif  /* XXH_NO_LONG_LONG */
