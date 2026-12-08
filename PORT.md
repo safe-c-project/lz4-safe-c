@@ -12,7 +12,7 @@ stay on everywhere, cores included: no `_No_bounds_checks`, no pragmas, no legac
 headers. Two things are not done. With ownership on, 68 errors are left (below), and
 the decoder runs at 0.57x of plain clang.
 
-Compiler: `~/git/llvm-safe-c-fam/build.snap-lz4/bin/clang`.
+Compiler: a Safe C release package, safe-c-v0.5.3 or later (`SAFEC_CC=<package>/bin/clang ./safe-c-gate.sh`). Repros 01 and 02 are fixed in safe-c PR #173.
 
 ## Gates
 
