@@ -344,6 +344,11 @@ typedef enum {
  * memcpy() as if it were standard compliant, so it can inline it in freestanding
  * environments. This is needed when decompressing the Linux Kernel, for example.
  */
+#if !defined(LZ4_memcpy) && defined(__SAFE_C__)
+   /* Safe C checks memcpy's buffers for overlap at run time; memmove needs no such check
+    * and is the same load and store for these fixed sizes. Bounds are checked either way. */
+#  define LZ4_memcpy(dst, src, size) __builtin_memmove(dst, src, size)
+#endif
 #if !defined(LZ4_memcpy)
 #  if defined(__GNUC__) && (__GNUC__ >= 4)
 #    define LZ4_memcpy(dst, src, size) __builtin_memcpy(dst, src, size)
