@@ -22,7 +22,7 @@ ROOT=$PWD
 NFUZZ=${1:-3000}
 SEED=${2:-1}
 CC=/usr/bin/clang
-SAFEC=${SAFEC_CC:-$HOME/git/llvm-safe-c-fam/build.snap-lz4/bin/clang}
+SAFEC=${SAFEC_CC:?set SAFEC_CC to the bin/clang of a Safe C release package (safe-c-v0.5.3 or later)}
 export SAFEC_CC=$SAFEC
 export SDKROOT=${SDKROOT:-$(xcrun --show-sdk-path)}
 SAFE="$SAFEC -fsafe-c -mllvm -safe-c-ownership=false -Wno-unused-unsafe"  # repros/03

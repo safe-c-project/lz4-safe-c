@@ -8,7 +8,7 @@
 # count once per .c file.
 set -u
 cd "$(dirname "$0")"
-CC=${SAFEC_CC:-$HOME/git/llvm-safe-c-fam/build.snap-lz4/bin/clang}
+CC=${SAFEC_CC:?set SAFEC_CC to the bin/clang of a Safe C release package (safe-c-v0.5.3 or later)}
 export SDKROOT=${SDKROOT:-$(xcrun --show-sdk-path)}
 FILES="lib/lz4.c lib/lz4hc.c lib/lz4frame.c lib/xxhash.c"
 FLAGS="-fsafe-c -fsyntax-only -ferror-limit=0 -w -Ilib"

@@ -1,6 +1,6 @@
 /* Ownership checker treats the same pointer cast differently by position.
  * Command:
- *   SDKROOT=$(xcrun --show-sdk-path) ~/git/llvm-safe-c-fam/build.snap-lz4/bin/clang \
+ *   SDKROOT=$(xcrun --show-sdk-path) $SAFEC_CC \
  *     -fsafe-c -fsyntax-only repros/01-ownership-cast-arg-vs-local.c
  * Expected: both functions get the same verdict (both accepted: the cast is between
  *   pointer-free types and only bytes are written; or both rejected).

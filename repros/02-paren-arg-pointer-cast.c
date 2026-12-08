@@ -4,7 +4,7 @@
  *   clang -fsafe-c -fsyntax-only repros/02-paren-arg-pointer-cast.c
  *
  * Expected: no error (f and g differ only by parentheses around the argument).
- * Actual (build.snap-lz4): error: a pointer cast has no ownership rule; ... (twice), at g.
+ * Actual (safe-c-v0.5.3): error: a pointer cast has no ownership rule; ... (twice), at g.
  * -mllvm -safe-c-ownership=false: no error.
  * Hit in lz4.c through upstream's macro `#define LZ4_memset(p,v,s) memset((p),(v),(s))`;
  * lz4.c drops the parentheses in that macro under __SAFE_C__.

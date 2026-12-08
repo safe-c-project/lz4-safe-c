@@ -13,7 +13,7 @@ cd "$(dirname "$0")"
 ROOT=$PWD
 BASE=v1.11.1
 CC=/usr/bin/clang
-SAFEC=${SAFEC_CC:-$HOME/git/llvm-safe-c-fam/build.snap-lz4/bin/clang}
+SAFEC=${SAFEC_CC:?set SAFEC_CC to the bin/clang of a Safe C release package (safe-c-v0.5.3 or later)}
 SAFE_FLAGS=${SAFE_FLAGS-"-fsafe-c -mllvm -safe-c-ownership=false -Wno-unused-unsafe"}  # repros/03 for the -W
 SAFE_FILES=${SAFE_FILES-"lz4 lz4hc lz4frame xxhash"}
 OPT=${OPT:--O3}
