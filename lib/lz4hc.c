@@ -130,43 +130,33 @@ static cParams_t LZ4HC_getCLevelParams(int cLevel)
 /*===   Hashing   ===*/
 #define LZ4HC_HASHSIZE 4
 #define HASH_FUNCTION(i)      (((i) * 2654435761U) >> ((MINMATCH*8)-LZ4HC_HASH_LOG))
-static U32 LZ4HC_hashPtr(const void* ptr) { return HASH_FUNCTION(LZ4_read32(ptr)); }
+static U32 LZ4HC_hashPtr(const BYTE* __bidi_indexable ptr) { return HASH_FUNCTION(LZ4_read32(ptr)); }
 
-#if defined(LZ4_FORCE_MEMORY_ACCESS) && (LZ4_FORCE_MEMORY_ACCESS==2)
-/* lie to the compiler about data alignment; use with caution */
-static U64 LZ4_read64(const void* memPtr) { return *(const U64*) memPtr; }
-
-#elif defined(LZ4_FORCE_MEMORY_ACCESS) && (LZ4_FORCE_MEMORY_ACCESS==1)
-/* __pack instructions are safer, but compiler specific */
-LZ4_PACK(typedef struct { U64 u64; }) LZ4_unalign64;
-static U64 LZ4_read64(const void* ptr) { return ((const LZ4_unalign64*)ptr)->u64; }
-
-#else  /* safe and portable access using memcpy() */
-static U64 LZ4_read64(const void* memPtr)
+/* Safe C port: as in lz4.c, only the memcpy() variant of LZ4_read64() is kept
+ * (LZ4_FORCE_MEMORY_ACCESS 1 and 2 dereference unaligned words through casts) */
+static U64 LZ4_read64(const BYTE* __bidi_indexable memPtr)
 {
     U64 val; LZ4_memcpy(&val, memPtr, sizeof(val)); return val;
 }
-
-#endif /* LZ4_FORCE_MEMORY_ACCESS */
 
 #define LZ4MID_HASHSIZE 8
 #define LZ4MID_HASHLOG (LZ4HC_HASH_LOG-1)
 #define LZ4MID_HASHTABLESIZE (1 << LZ4MID_HASHLOG)
 
 static U32 LZ4MID_hash4(U32 v) { return (v * 2654435761U) >> (32-LZ4MID_HASHLOG); }
-static U32 LZ4MID_hash4Ptr(const void* ptr) { return LZ4MID_hash4(LZ4_read32(ptr)); }
+static U32 LZ4MID_hash4Ptr(const BYTE* __bidi_indexable ptr) { return LZ4MID_hash4(LZ4_read32(ptr)); }
 /* note: hash7 hashes the lower 56-bits.
  * It presumes input was read using little endian.*/
 static U32 LZ4MID_hash7(U64 v) { return (U32)(((v  << (64-56)) * 58295818150454627ULL) >> (64-LZ4MID_HASHLOG)) ; }
-static U64 LZ4_readLE64(const void* memPtr);
-static U32 LZ4MID_hash8Ptr(const void* ptr) { return LZ4MID_hash7(LZ4_readLE64(ptr)); }
+static U64 LZ4_readLE64(const BYTE* __bidi_indexable memPtr);
+static U32 LZ4MID_hash8Ptr(const BYTE* __bidi_indexable ptr) { return LZ4MID_hash7(LZ4_readLE64(ptr)); }
 
-static U64 LZ4_readLE64(const void* memPtr)
+static U64 LZ4_readLE64(const BYTE* __bidi_indexable memPtr)
 {
     if (LZ4_isLittleEndian()) {
         return LZ4_read64(memPtr);
     } else {
-        const BYTE* p = (const BYTE*)memPtr;
+        const BYTE* p = memPtr;
         /* note: relies on the compiler to simplify this expression */
         return (U64)p[0] | ((U64)p[1]<<8) | ((U64)p[2]<<16) | ((U64)p[3]<<24)
             | ((U64)p[4]<<32) | ((U64)p[5]<<40) | ((U64)p[6]<<48) | ((U64)p[7]<<56);
@@ -213,8 +203,8 @@ unsigned LZ4HC_NbCommonBytes32(U32 val)
 /** LZ4HC_countBack() :
  * @return : negative value, nb of common bytes before ip/match */
 LZ4_FORCE_INLINE
-int LZ4HC_countBack(const BYTE* const ip, const BYTE* const match,
-                    const BYTE* const iMin, const BYTE* const mMin)
+int LZ4HC_countBack(const BYTE* __bidi_indexable const ip, const BYTE* __bidi_indexable const match,
+                    const BYTE* __bidi_indexable const iMin, const BYTE* __bidi_indexable const mMin)
 {
     int back = 0;
     int const min = (int)MAX(iMin - ip, mMin - match);
@@ -250,7 +240,7 @@ static void LZ4HC_clearTables (LZ4HC_CCtx_internal* hc4)
     MEM_INIT(hc4->chainTable, 0xFF, sizeof(hc4->chainTable));
 }
 
-static void LZ4HC_init_internal (LZ4HC_CCtx_internal* hc4, const BYTE* start)
+static void LZ4HC_init_internal (LZ4HC_CCtx_internal* hc4, const BYTE* LZ4_NULLABLE __bidi_indexable start)
 {
     size_t const bufferSize = (size_t)(hc4->end - hc4->prefixStart);
     size_t newStartingOffset = bufferSize + hc4->dictLimit;
@@ -268,6 +258,61 @@ static void LZ4HC_init_internal (LZ4HC_CCtx_internal* hc4, const BYTE* start)
     hc4->dictLimit = (U32)newStartingOffset;
     hc4->lowLimit = (U32)newStartingOffset;
 }
+
+
+/* Safe C port: the stream keeps its history as unchecked pointers (LZ4HC_CCtx_internal).
+ * The search code reads it through bounded pointers instead, made from these fields
+ * by the helpers below, once per call. Each relies on the streaming API's contract :
+ * the history (previous blocks, the loaded or saved dictionary, the attached
+ * dictionary stream) stays alive and unmodified until the next call. */
+
+/* stands in for a missing history (NULL pointer of size 0) */
+static const BYTE LZ4HC_noHistory[1] = { 0 };
+
+/* the prefix [prefixStart, end), followed by @extra bytes, which the caller checked
+ * to be the current block (it starts at end) */
+static const BYTE* __bidi_indexable
+LZ4HC_prefixOf(const LZ4HC_CCtx_internal* c, size_t extra)
+{
+    const BYTE* LZ4_NULLABLE p = NULL;
+    size_t const size = (size_t)(c->end - c->prefixStart) + extra;
+    (void)size;   /* unused without Safe C */
+    if (c->prefixStart == NULL) return LZ4HC_noHistory;
+    /* [prefixStart, end) is the history the streaming API keeps alive; the caller
+     * checked that the @extra bytes after it are the current block */
+    __unsafe { p = __unsafe_forge_bidi_indexable(const BYTE*, c->prefixStart, size); }
+    return (p != NULL) ? p : LZ4HC_noHistory;
+}
+
+/* the external dictionary [dictStart, dictStart + dictLimit - lowLimit) */
+static const BYTE* __bidi_indexable
+LZ4HC_extDictOf(const LZ4HC_CCtx_internal* c)
+{
+    const BYTE* LZ4_NULLABLE p = NULL;
+    size_t const size = c->dictLimit - c->lowLimit;
+    if (c->dictStart == NULL || size == 0) return LZ4HC_noHistory;
+    /* the previous prefix, which the streaming API keeps alive as the external dictionary */
+    __unsafe { p = __unsafe_forge_bidi_indexable(const BYTE*, c->dictStart, size); }
+    return (p != NULL) ? p : LZ4HC_noHistory;
+}
+
+/* the attached dictionary stream (LZ4_attach_HC_dictionary()), or NULL */
+static const LZ4HC_CCtx_internal* LZ4_NULLABLE
+LZ4HC_dictCtxOf(const LZ4HC_CCtx_internal* c)
+{
+    const LZ4HC_CCtx_internal* LZ4_NULLABLE d = NULL;
+    /* the API requires an attached dictionary stream to stay alive and unmodified while attached */
+    __unsafe { d = __unsafe_forge_single(const LZ4HC_CCtx_internal*, c->dictCtx); }
+    return d;
+}
+
+/* the history of the block being compressed, as bounded pointers (borrows : a local of one call) */
+typedef struct _View {
+    const BYTE* __bidi_indexable prefix;   /* [prefixStart, end of the current block) */
+    const BYTE* __bidi_indexable dict;     /* the external dictionary, or LZ4HC_noHistory */
+    const LZ4HC_CCtx_internal* dictCtx;   /* the attached dictionary, or the stream itself if none */
+    const BYTE* __bidi_indexable dictCtxPrefix;   /* the attached dictionary's prefix, or LZ4HC_noHistory */
+} LZ4HC_window_t;
 
 
 /**************************************
@@ -301,13 +346,13 @@ void LZ4HC_hexOut(const void* src, size_t len)
  * @return : 0 if ok,
  *           1 if buffer issue detected : @ip, @op and @anchor are then unchanged */
 LZ4_FORCE_INLINE int LZ4HC_encodeSequence (
-    const BYTE** _ip,
-    BYTE** _op,
-    const BYTE** _anchor,
+    const BYTE* __bidi_indexable* _ip,
+    BYTE* __bidi_indexable* _op,
+    const BYTE* __bidi_indexable* _anchor,
     int matchLength,
     int offset,
     limitedOutput_directive limit,
-    BYTE* oend)
+    BYTE* __bidi_indexable oend)
 {
 #define ip      (*_ip)
 #define op      (*_op)
@@ -399,12 +444,12 @@ LZ4_FORCE_INLINE int LZ4HC_encodeSequence (
  * @return : 0 if ok,
  *           1 if dst is too small (limitedOutput) */
 static int LZ4HC_encodeLastLiterals (
-    const BYTE** _ip,
-    BYTE** _op,
-    const BYTE** _anchor,
-    const BYTE* iend,
+    const BYTE* __bidi_indexable* _ip,
+    BYTE* __bidi_indexable* _op,
+    const BYTE* __bidi_indexable* _anchor,
+    const BYTE* __bidi_indexable iend,
     limitedOutput_directive limit,
-    BYTE* oend)
+    BYTE* __bidi_indexable oend)
 {
 #define ip      (*_ip)
 #define op      (*_op)
@@ -449,12 +494,12 @@ static int LZ4HC_encodeLastLiterals (
  * @op : start of this sequence (before the failed LZ4HC_encodeSequence())
  * @oend : same as LZ4HC_encodeSequence() : end of dst minus LASTLITERALS */
 static void LZ4HC_encodeLastSequence_fillOutput (
-    const BYTE** _ip,
-    BYTE** _op,
-    const BYTE** _anchor,
+    const BYTE* __bidi_indexable* _ip,
+    BYTE* __bidi_indexable* _op,
+    const BYTE* __bidi_indexable* _anchor,
     int matchLength,
     int offset,
-    BYTE* oend)
+    BYTE* __bidi_indexable oend)
 {
 #define ip      (*_ip)
 #define op      (*_op)
@@ -490,11 +535,13 @@ typedef struct {
     int back;  /* negative value */
 } LZ4HC_match_t;
 
-static LZ4HC_match_t LZ4HC_searchExtDict(const BYTE* ip, U32 ipIndex,
-        const BYTE* const iLowLimit, const BYTE* const iHighLimit,
-        const LZ4HC_CCtx_internal* dictCtx, U32 gDictEndIndex,
+static LZ4HC_match_t LZ4HC_searchExtDict(const BYTE* __bidi_indexable ip, U32 ipIndex,
+        const BYTE* __bidi_indexable const iLowLimit, const BYTE* __bidi_indexable const iHighLimit,
+        const LZ4HC_window_t* w, U32 gDictEndIndex,
         int currentBestML, int nbAttempts)
 {
+    const LZ4HC_CCtx_internal* const dictCtx = w->dictCtx;
+    const BYTE* const dictPrefix = w->dictCtxPrefix;
     size_t const lDictEndIndex = (size_t)(dictCtx->end - dictCtx->prefixStart) + dictCtx->dictLimit;
     U32 lDictMatchIndex = dictCtx->hashTable[LZ4HC_hashPtr(ip)];
     U32 matchIndex = lDictMatchIndex + gDictEndIndex - (U32)lDictEndIndex;
@@ -503,7 +550,7 @@ static LZ4HC_match_t LZ4HC_searchExtDict(const BYTE* ip, U32 ipIndex,
     if (lDictMatchIndex>0)
         DEBUGLOG(7, "lDictEndIndex = %zu, lDictMatchIndex = %u", lDictEndIndex, lDictMatchIndex);
     while (ipIndex - matchIndex <= LZ4_DISTANCE_MAX && nbAttempts--) {
-        const BYTE* const matchPtr = dictCtx->prefixStart - dictCtx->dictLimit + lDictMatchIndex;
+        const BYTE* const matchPtr = dictPrefix - dictCtx->dictLimit + lDictMatchIndex;
 
         if (LZ4_read32(matchPtr) == LZ4_read32(ip)) {
             int mlt;
@@ -511,7 +558,7 @@ static LZ4HC_match_t LZ4HC_searchExtDict(const BYTE* ip, U32 ipIndex,
             const BYTE* vLimit = ip + (lDictEndIndex - lDictMatchIndex);
             if (vLimit > iHighLimit) vLimit = iHighLimit;
             mlt = (int)LZ4_count(ip+MINMATCH, matchPtr+MINMATCH, vLimit) + MINMATCH;
-            back = (ip > iLowLimit) ? LZ4HC_countBack(ip, matchPtr, iLowLimit, dictCtx->prefixStart) : 0;
+            back = (ip > iLowLimit) ? LZ4HC_countBack(ip, matchPtr, iLowLimit, dictPrefix) : 0;
             mlt -= back;
             if (mlt > currentBestML) {
                 currentBestML = mlt;
@@ -533,24 +580,26 @@ static LZ4HC_match_t LZ4HC_searchExtDict(const BYTE* ip, U32 ipIndex,
     }
 }
 
-typedef LZ4HC_match_t (*LZ4MID_searchIntoDict_f)(const BYTE* ip, U32 ipIndex,
-        const BYTE* const iHighLimit,
-        const LZ4HC_CCtx_internal* dictCtx, U32 gDictEndIndex);
+typedef LZ4HC_match_t (*LZ4MID_searchIntoDict_f)(const BYTE* __bidi_indexable ip, U32 ipIndex,
+        const BYTE* __bidi_indexable const iHighLimit,
+        const LZ4HC_window_t* w, U32 gDictEndIndex);
 
-static LZ4HC_match_t LZ4MID_searchHCDict(const BYTE* ip, U32 ipIndex,
-        const BYTE* const iHighLimit,
-        const LZ4HC_CCtx_internal* dictCtx, U32 gDictEndIndex)
+static LZ4HC_match_t LZ4MID_searchHCDict(const BYTE* __bidi_indexable ip, U32 ipIndex,
+        const BYTE* __bidi_indexable const iHighLimit,
+        const LZ4HC_window_t* w, U32 gDictEndIndex)
 {
     return LZ4HC_searchExtDict(ip,ipIndex,
                             ip, iHighLimit,
-                            dictCtx, gDictEndIndex,
+                            w, gDictEndIndex,
                             MINMATCH-1, 2);
 }
 
-static LZ4HC_match_t LZ4MID_searchExtDict(const BYTE* ip, U32 ipIndex,
-        const BYTE* const iHighLimit,
-        const LZ4HC_CCtx_internal* dictCtx, U32 gDictEndIndex)
+static LZ4HC_match_t LZ4MID_searchExtDict(const BYTE* __bidi_indexable ip, U32 ipIndex,
+        const BYTE* __bidi_indexable const iHighLimit,
+        const LZ4HC_window_t* w, U32 gDictEndIndex)
 {
+    const LZ4HC_CCtx_internal* const dictCtx = w->dictCtx;
+    const BYTE* const dictPrefix = w->dictCtxPrefix;
     size_t const lDictEndIndex = (size_t)(dictCtx->end - dictCtx->prefixStart) + dictCtx->dictLimit;
     const U32* const hash4Table = dictCtx->hashTable;
     const U32* const hash8Table = hash4Table + LZ4MID_HASHTABLESIZE;
@@ -561,7 +610,7 @@ static LZ4HC_match_t LZ4MID_searchExtDict(const BYTE* ip, U32 ipIndex,
         U32 m8Index = l8DictMatchIndex + gDictEndIndex - (U32)lDictEndIndex;
         assert(lDictEndIndex <= 1 GB);
         if (ipIndex - m8Index <= LZ4_DISTANCE_MAX) {
-            const BYTE* const matchPtr = dictCtx->prefixStart - dictCtx->dictLimit + l8DictMatchIndex;
+            const BYTE* const matchPtr = dictPrefix - dictCtx->dictLimit + l8DictMatchIndex;
             const size_t safeLen = MIN(lDictEndIndex - l8DictMatchIndex, (size_t)(iHighLimit - ip));
             int mlt = (int)LZ4_count(ip, matchPtr, ip + safeLen);
             if (mlt >= MINMATCH) {
@@ -579,7 +628,7 @@ static LZ4HC_match_t LZ4MID_searchExtDict(const BYTE* ip, U32 ipIndex,
     {   U32 l4DictMatchIndex = hash4Table[LZ4MID_hash4Ptr(ip)];
         U32 m4Index = l4DictMatchIndex + gDictEndIndex - (U32)lDictEndIndex;
         if (ipIndex - m4Index <= LZ4_DISTANCE_MAX) {
-            const BYTE* const matchPtr = dictCtx->prefixStart - dictCtx->dictLimit + l4DictMatchIndex;
+            const BYTE* const matchPtr = dictPrefix - dictCtx->dictLimit + l4DictMatchIndex;
             const size_t safeLen = MIN(lDictEndIndex - l4DictMatchIndex, (size_t)(iHighLimit - ip));
             int mlt = (int)LZ4_count(ip, matchPtr, ip + safeLen);
             if (mlt >= MINMATCH) {
@@ -605,10 +654,11 @@ static LZ4HC_match_t LZ4MID_searchExtDict(const BYTE* ip, U32 ipIndex,
  * Remove their references from the hash table, up to @end (excluded).
  * Costs one pass on these positions, or on the hash table, whichever is shorter. */
 static void
-LZ4HC_dropPositions(LZ4HC_CCtx_internal* ctx, const BYTE* start, const BYTE* end, lz4hc_strat_e strat)
+LZ4HC_dropPositions(LZ4HC_CCtx_internal* ctx, const BYTE* __bidi_indexable prefix,
+                    const BYTE* __bidi_indexable start, const BYTE* __bidi_indexable end, lz4hc_strat_e strat)
 {
     U32* const hashTable = ctx->hashTable;
-    U32 const startIdx = ctx->dictLimit + (U32)(start - ctx->prefixStart);
+    U32 const startIdx = ctx->dictLimit + (U32)(start - prefix);
     if (end - start > LZ4HC_HASHTABLESIZE) {
         int i;
         for (i = 0; i < LZ4HC_HASHTABLESIZE; i++) {
@@ -635,7 +685,7 @@ LZ4HC_dropPositions(LZ4HC_CCtx_internal* ctx, const BYTE* start, const BYTE* end
 **************************************/
 
 LZ4_FORCE_INLINE void
-LZ4MID_addPosition(U32* hTable, U32 hValue, U32 index)
+LZ4MID_addPosition(U32* __bidi_indexable hTable, U32 hValue, U32 index)
 {
     hTable[hValue] = index;
 }
@@ -646,11 +696,11 @@ LZ4MID_addPosition(U32* hTable, U32 hValue, U32 index)
 /* Fill hash tables with references into dictionary.
  * The resulting table is only exploitable by LZ4MID (level 2) */
 static void
-LZ4MID_fillHTable (LZ4HC_CCtx_internal* cctx, const void* dict, size_t size)
+LZ4MID_fillHTable (LZ4HC_CCtx_internal* cctx, const BYTE* __bidi_indexable dict, size_t size)
 {
     U32* const hash4Table = cctx->hashTable;
     U32* const hash8Table = hash4Table + LZ4MID_HASHTABLESIZE;
-    const BYTE* const prefixPtr = (const BYTE*)dict;
+    const BYTE* const prefixPtr = dict;
     U32 const prefixIdx = cctx->dictLimit;
     U32 const target = prefixIdx + (U32)size - LZ4MID_HASHSIZE;
     U32 idx = cctx->nextToUpdate;
@@ -672,9 +722,10 @@ LZ4MID_fillHTable (LZ4HC_CCtx_internal* cctx, const void* dict, size_t size)
     cctx->nextToUpdate = target;
 }
 
+/* Safe C port: @dictCtx is never NULL (the window holds the stream itself when there is no
+ * attached dictionary), and the result is only called with an attached dictionary */
 static LZ4MID_searchIntoDict_f select_searchDict_function(const LZ4HC_CCtx_internal* dictCtx)
 {
-    if (dictCtx == NULL) return NULL;
     if (LZ4HC_getCLevelParams(dictCtx->compressionLevel).strat == lz4mid)
         return LZ4MID_searchExtDict;
     return LZ4MID_searchHCDict;
@@ -683,9 +734,9 @@ static LZ4MID_searchIntoDict_f select_searchDict_function(const LZ4HC_CCtx_inter
 /* Length of the match between @ip and the candidate at index @pos (in prefix or extDict),
  * or 0 if the candidate is out of reach */
 LZ4_FORCE_INLINE unsigned
-LZ4MID_countMatch(const BYTE* ip, U32 ipIndex, U32 pos, const BYTE* matchlimit,
-                  const BYTE* prefixPtr, U32 prefixIdx,
-                  const BYTE* dictStart, U32 dictIdx)
+LZ4MID_countMatch(const BYTE* __bidi_indexable ip, U32 ipIndex, U32 pos, const BYTE* __bidi_indexable matchlimit,
+                  const BYTE* __bidi_indexable prefixPtr, U32 prefixIdx,
+                  const BYTE* __bidi_indexable dictStart, U32 dictIdx)
 {
     if (ipIndex - pos > LZ4_DISTANCE_MAX) return 0;
     if (pos >= prefixIdx) {
@@ -710,8 +761,9 @@ LZ4MID_countMatch(const BYTE* ip, U32 ipIndex, U32 pos, const BYTE* matchlimit,
  */
 static int LZ4MID_compress (
     LZ4HC_CCtx_internal* const ctx,
-    const char* const src,
-    char* const dst,
+    const LZ4HC_window_t* const w,
+    const BYTE* __bidi_indexable const src,
+    BYTE* __bidi_indexable const dst,
     int* srcSizePtr,
     int const maxOutputSize,
     const limitedOutput_directive limit,
@@ -720,23 +772,23 @@ static int LZ4MID_compress (
 {
     U32* const hash4Table = ctx->hashTable;
     U32* const hash8Table = hash4Table + LZ4MID_HASHTABLESIZE;
-    const BYTE* ip = (const BYTE*)src;
+    const BYTE* ip = src;
     const BYTE* anchor = ip;
     const BYTE* const iend = ip + *srcSizePtr;
     const BYTE* mflimit;      /* set after the size check : would precede a small input */
     const BYTE* matchlimit;
     const BYTE* ilimit;
-    BYTE* op = (BYTE*)dst;
+    BYTE* op = dst;
     /* fillOutput : keep room for the final run of literals (LZ4 format restriction) */
     BYTE* const oend = op + maxOutputSize - ((limit == fillOutput) ? LASTLITERALS : 0);
 
-    const BYTE* const prefixPtr = ctx->prefixStart;
+    const BYTE* const prefixPtr = w->prefix;
     const U32 prefixIdx = ctx->dictLimit;
     U32 ilimitIdx;
-    const BYTE* const dictStart = ctx->dictStart;
+    const BYTE* const dictStart = w->dict;
     const U32 dictIdx = ctx->lowLimit;
     const U32 gDictEndIndex = ctx->lowLimit;
-    const LZ4MID_searchIntoDict_f searchIntoDict = (dict == usingDictCtxHc) ? select_searchDict_function(ctx->dictCtx) : NULL;
+    const LZ4MID_searchIntoDict_f searchIntoDict = select_searchDict_function(w->dictCtx);
     const BYTE* refEnd = ip;   /* fillOutput : the hash tables reference positions before MAX(refEnd, ip) */
 
     DEBUGLOG(5, "LZ4MID_compress (%i bytes)", *srcSizePtr);
@@ -799,7 +851,7 @@ static int LZ4MID_compress (
           && (ipIndex - gDictEndIndex < LZ4_DISTANCE_MAX - 8) ) {
             LZ4HC_match_t const dMatch = searchIntoDict(ip, ipIndex,
                     matchlimit,
-                    ctx->dictCtx, gDictEndIndex);
+                    w, gDictEndIndex);
             assert(dMatch.back == 0);
             matchLength = (unsigned)dMatch.len;
             matchDistance = (unsigned)dMatch.off;
@@ -858,17 +910,17 @@ _lz4mid_last_literals:
     if (LZ4HC_encodeLastLiterals(UPDATABLE(ip, op, anchor), iend, limit, oend))
         return 0;  /* not enough space in @dst */
     if (ip < refEnd)   /* fillOutput : the rest of input is left to the next block (input >= LZ4_minLength) */
-        LZ4HC_dropPositions(ctx, ip, MIN(refEnd, iend - LZ4MID_HASHSIZE), lz4mid);
+        LZ4HC_dropPositions(ctx, prefixPtr, ip, MIN(refEnd, iend - LZ4MID_HASHSIZE), lz4mid);
 
     /* End */
-    DEBUGLOG(5, "compressed %i bytes into %i bytes", *srcSizePtr, (int)((char*)op - dst));
-    assert(ip >= (const BYTE*)src);
+    DEBUGLOG(5, "compressed %i bytes into %i bytes", *srcSizePtr, (int)(op - dst));
+    assert(ip >= src);
     assert(ip <= iend);
-    *srcSizePtr = (int)(ip - (const BYTE*)src);
-    assert((char*)op >= dst);
-    assert((char*)op - dst <= maxOutputSize);
-    assert((char*)op - dst < INT_MAX);
-    return (int)((char*)op - dst);
+    *srcSizePtr = (int)(ip - src);
+    assert(op >= dst);
+    assert(op - dst <= maxOutputSize);
+    assert(op - dst < INT_MAX);
+    return (int)(op - dst);
 }
 
 
@@ -877,11 +929,11 @@ _lz4mid_last_literals:
 **************************************/
 
 /* Update chains up to ip (excluded) */
-LZ4_FORCE_INLINE void LZ4HC_Insert (LZ4HC_CCtx_internal* hc4, const BYTE* ip)
+/* Safe C port: @prefixPtr is the stream's prefix (hc4->prefixStart) with bounds */
+LZ4_FORCE_INLINE void LZ4HC_Insert (LZ4HC_CCtx_internal* hc4, const BYTE* __bidi_indexable const prefixPtr, const BYTE* __bidi_indexable ip)
 {
     U16* const chainTable = hc4->chainTable;
     U32* const hashTable  = hc4->hashTable;
-    const BYTE* const prefixPtr = hc4->prefixStart;
     U32 const prefixIdx = hc4->dictLimit;
     U32 const target = (U32)(ip - prefixPtr) + prefixIdx;
     U32 idx = hc4->nextToUpdate;
@@ -917,7 +969,7 @@ static U32 LZ4HC_rotatePattern(size_t const rotate, U32 const pattern)
 /* LZ4HC_countPattern() :
  * pattern32 must be a sample of repetitive pattern of length 1, 2 or 4 (but not 3!) */
 static unsigned
-LZ4HC_countPattern(const BYTE* ip, const BYTE* const iEnd, U32 const pattern32)
+LZ4HC_countPattern(const BYTE* __bidi_indexable ip, const BYTE* __bidi_indexable const iEnd, U32 const pattern32)
 {
     const BYTE* const iStart = ip;
     reg_t const pattern = (sizeof(pattern)==8) ?
@@ -950,15 +1002,17 @@ LZ4HC_countPattern(const BYTE* ip, const BYTE* const iEnd, U32 const pattern32)
  * pattern must be a sample of repetitive pattern of length 1, 2 or 4 (but not 3!)
  * read using natural platform endianness */
 static unsigned
-LZ4HC_reverseCountPattern(const BYTE* ip, const BYTE* const iLow, U32 pattern)
+LZ4HC_reverseCountPattern(const BYTE* __bidi_indexable ip, const BYTE* __bidi_indexable const iLow, U32 pattern)
 {
     const BYTE* const iStart = ip;
+    BYTE patternBytes[4];   /* Safe C port: a copy of pattern's bytes, rather than a byte view of it */
 
     while (likely(ip >= iLow+4)) {
         if (LZ4_read32(ip-4) != pattern) break;
         ip -= 4;
     }
-    {   const BYTE* bytePtr = (const BYTE*)(&pattern) + 3; /* works for any endianness */
+    LZ4_memcpy(patternBytes, &pattern, sizeof(pattern));
+    {   const BYTE* bytePtr = patternBytes + 3; /* works for any endianness */
         while (likely(ip>iLow)) {
             if (ip[-1] != *bytePtr) break;
             ip--; bytePtr--;
@@ -984,7 +1038,7 @@ typedef enum { rep_untested, rep_not, rep_confirmed } repeat_state_e;
  * @return : distance to the next candidate of that chain (1 if none is better),
  *           *matchChainPosPtr is set to its position within the match, if better */
 LZ4_FORCE_INLINE U32
-LZ4HC_sparsestChain(const U16* chainTable, U32 matchIndex, int longest, U32* matchChainPosPtr)
+LZ4HC_sparsestChain(const U16* __bidi_indexable chainTable, U32 matchIndex, int longest, U32* matchChainPosPtr)
 {
     int const kTrigger = 4;
     U32 distanceToNextMatch = 1;
@@ -1009,13 +1063,13 @@ LZ4HC_sparsestChain(const U16* chainTable, U32 matchIndex, int longest, U32* mat
  * @return : 0 if @pattern isn't present at @candidateIdx,
  *           1 otherwise, with *forwardPtr bytes from @candidateIdx (included) and *backPtr bytes before it */
 LZ4_FORCE_INLINE int
-LZ4HC_patternSegment(const LZ4HC_CCtx_internal* hc4, U32 candidateIdx, U32 pattern,
-                     const BYTE* iHighLimit, U32 lowestMatchIndex,
+LZ4HC_patternSegment(const LZ4HC_CCtx_internal* hc4, const LZ4HC_window_t* w, U32 candidateIdx, U32 pattern,
+                     const BYTE* __bidi_indexable iHighLimit, U32 lowestMatchIndex,
                      size_t* forwardPtr, size_t* backPtr)
 {
-    const BYTE* const prefixPtr = hc4->prefixStart;
+    const BYTE* const prefixPtr = w->prefix;
     U32 const prefixIdx = hc4->dictLimit;
-    const BYTE* const dictStart = hc4->dictStart;
+    const BYTE* const dictStart = w->dict;
     U32 const dictIdx = hc4->lowLimit;
     const BYTE* const dictEnd = dictStart + prefixIdx - dictIdx;
     int const extDict = candidateIdx < prefixIdx;
@@ -1049,8 +1103,9 @@ typedef enum { favorCompressionRatio=0, favorDecompressionSpeed } HCfavor_e;
 LZ4_FORCE_INLINE LZ4HC_match_t
 LZ4HC_InsertAndGetWiderMatch (
         LZ4HC_CCtx_internal* const hc4,
-        const BYTE* const ip,
-        const BYTE* const iLowLimit, const BYTE* const iHighLimit,
+        const LZ4HC_window_t* const w,
+        const BYTE* __bidi_indexable const ip,
+        const BYTE* __bidi_indexable const iLowLimit, const BYTE* __bidi_indexable const iHighLimit,
         int longest,
         const int maxNbAttempts,
         const int patternAnalysis, const int chainSwap,
@@ -1059,13 +1114,14 @@ LZ4HC_InsertAndGetWiderMatch (
 {
     U16* const chainTable = hc4->chainTable;
     U32* const hashTable = hc4->hashTable;
-    const LZ4HC_CCtx_internal* const dictCtx = hc4->dictCtx;
-    const BYTE* const prefixPtr = hc4->prefixStart;
+    const LZ4HC_CCtx_internal* const dictCtx = w->dictCtx;
+    const BYTE* const dictCtxPrefix = w->dictCtxPrefix;
+    const BYTE* const prefixPtr = w->prefix;
     const U32 prefixIdx = hc4->dictLimit;
     const U32 ipIndex = (U32)(ip - prefixPtr) + prefixIdx;
     const int withinStartDistance = (hc4->lowLimit + (LZ4_DISTANCE_MAX + 1) > ipIndex);
     const U32 lowestMatchIndex = (withinStartDistance) ? hc4->lowLimit : ipIndex - LZ4_DISTANCE_MAX;
-    const BYTE* const dictStart = hc4->dictStart;
+    const BYTE* const dictStart = w->dict;
     const U32 dictIdx = hc4->lowLimit;
     int const lookBackLength = (int)(ip-iLowLimit);
     int const maxLength = (int)(iHighLimit-iLowLimit);   /* no match can be longer */
@@ -1079,7 +1135,7 @@ LZ4HC_InsertAndGetWiderMatch (
 
     DEBUGLOG(7, "LZ4HC_InsertAndGetWiderMatch");
     /* First Match */
-    LZ4HC_Insert(hc4, ip);  /* insert all prior positions up to ip (excluded) */
+    LZ4HC_Insert(hc4, prefixPtr, ip);  /* insert all prior positions up to ip (excluded) */
     matchIndex = hashTable[LZ4HC_hashPtr(ip)];
     DEBUGLOG(7, "First candidate match for pos %u found at index %u / %u (lowestMatchIndex)",
                 ipIndex, matchIndex, lowestMatchIndex);
@@ -1155,7 +1211,7 @@ LZ4HC_InsertAndGetWiderMatch (
                 }   }
                 if ( (repeat == rep_confirmed) && (matchCandidateIdx >= lowestMatchIndex)
                   && LZ4HC_protectDictEnd(prefixIdx, matchCandidateIdx)
-                  && LZ4HC_patternSegment(hc4, matchCandidateIdx, pattern, iHighLimit, lowestMatchIndex,
+                  && LZ4HC_patternSegment(hc4, w, matchCandidateIdx, pattern, iHighLimit, lowestMatchIndex,
                                           &forwardPatternLength, &backLength) ) {
                     size_t const currentSegmentLength = backLength + forwardPatternLength;
                     /* if the full source pattern fits (and hasn't been reached yet), jump to its best position :
@@ -1207,7 +1263,7 @@ LZ4HC_InsertAndGetWiderMatch (
         matchIndex = dictMatchIndex + lowestMatchIndex - (U32)dictEndOffset;
         if (dictMatchIndex>0) DEBUGLOG(7, "dictEndOffset = %zu, dictMatchIndex = %u => relative matchIndex = %i", dictEndOffset, dictMatchIndex, (int)dictMatchIndex - (int)dictEndOffset);
         while (ipIndex - matchIndex <= LZ4_DISTANCE_MAX && longest < maxLength && nbAttempts--) {
-            const BYTE* const matchPtr = dictCtx->prefixStart - dictCtx->dictLimit + dictMatchIndex;
+            const BYTE* const matchPtr = dictCtxPrefix - dictCtx->dictLimit + dictMatchIndex;
 
             if (LZ4_read32(matchPtr) == pattern) {
                 int mlt;
@@ -1215,7 +1271,7 @@ LZ4HC_InsertAndGetWiderMatch (
                 const BYTE* vLimit = ip + (dictEndOffset - dictMatchIndex);
                 if (vLimit > iHighLimit) vLimit = iHighLimit;
                 mlt = (int)LZ4_count(ip+MINMATCH, matchPtr+MINMATCH, vLimit) + MINMATCH;
-                back = lookBackLength ? LZ4HC_countBack(ip, matchPtr, iLowLimit, dictCtx->prefixStart) : 0;
+                back = lookBackLength ? LZ4HC_countBack(ip, matchPtr, iLowLimit, dictCtxPrefix) : 0;
                 mlt -= back;
                 if (mlt > longest) {
                     longest = mlt;
@@ -1240,7 +1296,8 @@ LZ4HC_InsertAndGetWiderMatch (
 
 LZ4_FORCE_INLINE LZ4HC_match_t
 LZ4HC_InsertAndFindBestMatch(LZ4HC_CCtx_internal* const hc4,   /* Index table will be updated */
-                       const BYTE* const ip, const BYTE* const iLimit,
+                       const LZ4HC_window_t* const w,
+                       const BYTE* __bidi_indexable const ip, const BYTE* __bidi_indexable const iLimit,
                        const int maxNbAttempts,
                        const int patternAnalysis,
                        const dictCtx_directive dict)
@@ -1249,7 +1306,7 @@ LZ4HC_InsertAndFindBestMatch(LZ4HC_CCtx_internal* const hc4,   /* Index table wi
     /* note : LZ4HC_InsertAndGetWiderMatch() is able to modify the starting position of a match (*startpos),
      * but this won't be the case here, as we define iLowLimit==ip,
      * so LZ4HC_InsertAndGetWiderMatch() won't be allowed to search past ip */
-    return LZ4HC_InsertAndGetWiderMatch(hc4, ip, ip, iLimit, MINMATCH-1, maxNbAttempts, patternAnalysis, 0 /*chainSwap*/, dict, favorCompressionRatio);
+    return LZ4HC_InsertAndGetWiderMatch(hc4, w, ip, ip, iLimit, MINMATCH-1, maxNbAttempts, patternAnalysis, 0 /*chainSwap*/, dict, favorCompressionRatio);
 }
 
 
@@ -1261,8 +1318,9 @@ LZ4HC_InsertAndFindBestMatch(LZ4HC_CCtx_internal* const hc4,   /* Index table wi
  */
 LZ4_FORCE_INLINE int LZ4HC_compress_hashChain (
     LZ4HC_CCtx_internal* const ctx,
-    const char* const src,
-    char* const dst,
+    const LZ4HC_window_t* const w,
+    const BYTE* __bidi_indexable const src,
+    BYTE* __bidi_indexable const dst,
     int* srcSizePtr,
     int const maxOutputSize,
     int maxNbAttempts,
@@ -1273,19 +1331,19 @@ LZ4_FORCE_INLINE int LZ4HC_compress_hashChain (
     const int inputSize = *srcSizePtr;
     const int patternAnalysis = (maxNbAttempts > 128);   /* levels 9+ */
 
-    const BYTE* ip = (const BYTE*)src;
+    const BYTE* ip = src;
     const BYTE* anchor = ip;
     const BYTE* const iend = ip + inputSize;
     const BYTE* mflimit;      /* set after the size check : would precede a small input */
     const BYTE* matchlimit;
 
-    BYTE* op = (BYTE*) dst;
+    BYTE* op = dst;
     /* fillOutput : keep room for the final run of literals (LZ4 format restriction) */
     BYTE* const oend = op + maxOutputSize - ((limit == fillOutput) ? LASTLITERALS : 0);
 
     const BYTE* start0;
-    const BYTE* start2 = NULL;
-    const BYTE* start3 = NULL;
+    const BYTE* start2 = src;   /* Safe C port: was NULL; only read once set */
+    const BYTE* start3 = src;
     LZ4HC_match_t m0, m1, m2, m3;
     const LZ4HC_match_t nomatch = {0, 0, 0};
 
@@ -1305,7 +1363,7 @@ LZ4_FORCE_INLINE int LZ4HC_compress_hashChain (
 
     /* Main Loop */
     while (ip <= mflimit) {
-        m1 = LZ4HC_InsertAndFindBestMatch(ctx, ip, matchlimit, maxNbAttempts, patternAnalysis, dict);
+        m1 = LZ4HC_InsertAndFindBestMatch(ctx, w, ip, matchlimit, maxNbAttempts, patternAnalysis, dict);
         if (m1.len<MINMATCH) { ip++; continue; }
 
         /* saved, in case we would skip too much */
@@ -1317,7 +1375,7 @@ _Search2:
         DEBUGLOG(7, "_Search2 (currently found match of size %i)", m1.len);
         if (ip+m1.len <= mflimit) {
             start2 = ip + m1.len - 2;
-            m2 = LZ4HC_InsertAndGetWiderMatch(ctx,
+            m2 = LZ4HC_InsertAndGetWiderMatch(ctx, w,
                             start2, ip + 0, matchlimit, m1.len,
                             maxNbAttempts, patternAnalysis, 0, dict, favorCompressionRatio);
             start2 += m2.back;
@@ -1362,7 +1420,7 @@ _Search2:
 
             if (start2 + m2.len <= mflimit) {
                 start3 = start2 + m2.len - 3;
-                m3 = LZ4HC_InsertAndGetWiderMatch(ctx,
+                m3 = LZ4HC_InsertAndGetWiderMatch(ctx, w,
                                 start3, start2, matchlimit, m2.len,
                                 maxNbAttempts, patternAnalysis, 0, dict, favorCompressionRatio);
                 start3 += m3.back;
@@ -1430,8 +1488,8 @@ _last_literals:
         return 0;  /* not enough space in @dst */
 
     /* End */
-    *srcSizePtr = (int) (((const char*)ip) - src);
-    return (int) (((char*)op)-dst);
+    *srcSizePtr = (int) (ip - src);
+    return (int) (op - dst);
 
 _dest_overflow:
     if (limit != fillOutput) return 0;  /* compression failed */
@@ -1441,7 +1499,8 @@ _dest_overflow:
 
 
 static int LZ4HC_compress_optimal( LZ4HC_CCtx_internal* ctx,
-    const char* const source, char* dst,
+    const LZ4HC_window_t* w,
+    const BYTE* __bidi_indexable const source, BYTE* __bidi_indexable dst,
     int* srcSizePtr, int dstCapacity,
     int const nbSearches, int const nbSearchesSeq, int const targetLength,
     const limitedOutput_directive limit,
@@ -1451,8 +1510,8 @@ static int LZ4HC_compress_optimal( LZ4HC_CCtx_internal* ctx,
 static int
 LZ4HC_compress_generic_internal (
             LZ4HC_CCtx_internal* const ctx,
-            const char* const src,
-            char* const dst,
+            const BYTE* LZ4_NULLABLE __bidi_indexable const src,
+            BYTE* __bidi_indexable const dst,
             int* const srcSizePtr,
             int const dstCapacity,
             int cLevel,
@@ -1460,6 +1519,8 @@ LZ4HC_compress_generic_internal (
             const dictCtx_directive dict
             )
 {
+    LZ4HC_window_t w;
+    const BYTE* source;
     DEBUGLOG(5, "LZ4HC_compress_generic_internal(src=%p, srcSize=%d, dstCapacity=%d)",
                 src, *srcSizePtr, dstCapacity);
 
@@ -1468,7 +1529,29 @@ LZ4HC_compress_generic_internal (
     if (dstCapacity < 1) return 0;   /* Invalid: impossible to store anything */
     assert(dst); /* since dstCapacity >= 1, dst must be valid */
     if (*srcSizePtr == 0) { *dst = 0; return 1; }
-    assert(src != NULL); /* since *srcSizePtr >= 1, src must be valid */
+    if (src == NULL) return 0;   /* Safe C port: was assert(src != NULL) */
+
+    /* Safe C port: the history becomes bounded pointers (LZ4HC_window_t), once per block.
+     * The block follows the prefix (the callers set it up so : checked here), and the prefix
+     * and the block are read through one pointer, as the match indexes span both. */
+    if (ctx->end != src) return 0;
+    {   size_t const prefixSize = (size_t)(ctx->end - ctx->prefixStart);
+        if (prefixSize == 0) {
+            w.prefix = src;
+            source = src;
+        } else {
+            w.prefix = LZ4HC_prefixOf(ctx, (size_t)*srcSizePtr);
+            source = w.prefix + prefixSize;
+    }   }
+    w.dict = LZ4HC_extDictOf(ctx);
+    w.dictCtx = ctx;
+    w.dictCtxPrefix = LZ4HC_noHistory;
+    if (dict == usingDictCtxHc) {
+        const LZ4HC_CCtx_internal* LZ4_NULLABLE const d = LZ4HC_dictCtxOf(ctx);
+        if (d == NULL) return 0;
+        w.dictCtx = d;
+        w.dictCtxPrefix = LZ4HC_prefixOf(d, 0);
+    }
 
     ctx->end += *srcSizePtr;
     {   cParams_t const cParam = LZ4HC_getCLevelParams(cLevel);
@@ -1477,17 +1560,17 @@ LZ4HC_compress_generic_internal (
         int result;
 
         if (cParam.strat == lz4mid) {
-            result = LZ4MID_compress(ctx,
-                                src, dst, srcSizePtr, dstCapacity,
+            result = LZ4MID_compress(ctx, &w,
+                                source, dst, srcSizePtr, dstCapacity,
                                 limit, dict);
         } else if (cParam.strat == lz4hc) {
-            result = LZ4HC_compress_hashChain(ctx,
-                                src, dst, srcSizePtr, dstCapacity,
+            result = LZ4HC_compress_hashChain(ctx, &w,
+                                source, dst, srcSizePtr, dstCapacity,
                                 cParam.nbSearches, limit, dict);
         } else {
             assert(cParam.strat == lz4opt);
-            result = LZ4HC_compress_optimal(ctx,
-                                src, dst, srcSizePtr, dstCapacity,
+            result = LZ4HC_compress_optimal(ctx, &w,
+                                source, dst, srcSizePtr, dstCapacity,
                                 cParam.nbSearches, cParam.nbSearchesSeq, (int)cParam.targetLength, limit,
                                 dict, favor);
         }
@@ -1497,10 +1580,10 @@ LZ4HC_compress_generic_internal (
              * and the positions already inserted into it are dropped (lz4mid drops its own).
              * Note : a failed compression is different : lz4frame stores its block uncompressed,
              * and the next block still references it. */
-            const BYTE* const consumedEnd = (const BYTE*)src + *srcSizePtr;
-            U32 const consumedIdx = ctx->dictLimit + (U32)(consumedEnd - ctx->prefixStart);
+            const BYTE* const consumedEnd = source + *srcSizePtr;
+            U32 const consumedIdx = ctx->dictLimit + (U32)(consumedEnd - w.prefix);
             if ((cParam.strat != lz4mid) && (ctx->nextToUpdate > consumedIdx)) {
-                LZ4HC_dropPositions(ctx, consumedEnd, consumedEnd + (ctx->nextToUpdate - consumedIdx), cParam.strat);
+                LZ4HC_dropPositions(ctx, w.prefix, consumedEnd, consumedEnd + (ctx->nextToUpdate - consumedIdx), cParam.strat);
                 ctx->nextToUpdate = consumedIdx;
             }
             ctx->end = consumedEnd;
@@ -1509,13 +1592,13 @@ LZ4HC_compress_generic_internal (
     }
 }
 
-static void LZ4HC_setExternalDict(LZ4HC_CCtx_internal* ctxPtr, const BYTE* newBlock);
+static void LZ4HC_setExternalDict(LZ4HC_CCtx_internal* ctxPtr, const BYTE* LZ4_NULLABLE __bidi_indexable newBlock);
 
 static int
 LZ4HC_compress_generic_noDictCtx (
         LZ4HC_CCtx_internal* const ctx,
-        const char* const src,
-        char* const dst,
+        const BYTE* LZ4_NULLABLE __bidi_indexable const src,
+        BYTE* __bidi_indexable const dst,
         int* const srcSizePtr,
         int const dstCapacity,
         int cLevel,
@@ -1536,8 +1619,8 @@ static int isStateCompatible(const LZ4HC_CCtx_internal* ctx1, const LZ4HC_CCtx_i
 static int
 LZ4HC_compress_generic_dictCtx (
         LZ4HC_CCtx_internal* const ctx,
-        const char* const src,
-        char* const dst,
+        const BYTE* LZ4_NULLABLE __bidi_indexable const src,
+        BYTE* __bidi_indexable const dst,
         int* const srcSizePtr,
         int const dstCapacity,
         int cLevel,
@@ -1545,16 +1628,26 @@ LZ4HC_compress_generic_dictCtx (
         )
 {
     const size_t position = (size_t)(ctx->end - ctx->prefixStart) + (ctx->dictLimit - ctx->lowLimit);
-    assert(ctx->dictCtx != NULL);
-    if (position >= 64 KB) {
+    const LZ4HC_CCtx_internal* LZ4_NULLABLE const dictCtx = LZ4HC_dictCtxOf(ctx);
+    assert(dictCtx != NULL);
+    if (position >= 64 KB || dictCtx == NULL) {
         ctx->dictCtx = NULL;
         return LZ4HC_compress_generic_noDictCtx(ctx, src, dst, srcSizePtr, dstCapacity, cLevel, limit);
-    } else if (position == 0 && *srcSizePtr >= LZ4HC_getCLevelParams(cLevel).dictCopyMin && isStateCompatible(ctx, ctx->dictCtx)) {
+    } else if (position == 0 && *srcSizePtr >= LZ4HC_getCLevelParams(cLevel).dictCopyMin && isStateCompatible(ctx, dictCtx)) {
         /* parameters and extension belong to the working context, not to the dictionary */
         LZ4_i8 const favorDecSpeed = ctx->favorDecSpeed;
         LZ4_i8 const hasWorkspace = ctx->hasWorkspace;
-        LZ4_memcpy(ctx, ctx->dictCtx, sizeof(LZ4HC_CCtx_internal));
-        LZ4HC_setExternalDict(ctx, (const BYTE *)src);
+        /* Safe C port: field by field, not a memcpy over the pointers */
+        LZ4_memcpy(ctx->hashTable, dictCtx->hashTable, sizeof(ctx->hashTable));
+        LZ4_memcpy(ctx->chainTable, dictCtx->chainTable, sizeof(ctx->chainTable));
+        ctx->end = dictCtx->end;
+        ctx->prefixStart = dictCtx->prefixStart;
+        ctx->dictStart = dictCtx->dictStart;
+        ctx->dictLimit = dictCtx->dictLimit;
+        ctx->lowLimit = dictCtx->lowLimit;
+        ctx->nextToUpdate = dictCtx->nextToUpdate;
+        ctx->dictCtx = dictCtx->dictCtx;
+        LZ4HC_setExternalDict(ctx, src);
         ctx->compressionLevel = (short)cLevel;
         ctx->favorDecSpeed = favorDecSpeed;
         ctx->hasWorkspace = hasWorkspace;
@@ -1567,8 +1660,8 @@ LZ4HC_compress_generic_dictCtx (
 static int
 LZ4HC_compress_generic (
         LZ4HC_CCtx_internal* const ctx,
-        const char* const src,
-        char* const dst,
+        const BYTE* LZ4_NULLABLE __bidi_indexable const src,
+        BYTE* __bidi_indexable const dst,
         int* const srcSizePtr,
         int const dstCapacity,
         int cLevel,
@@ -1595,54 +1688,108 @@ static size_t LZ4_streamHC_t_alignment(void)
 #endif
 }
 
-/* state is presumed correctly initialized,
- * in which case its size and alignment have already been validate */
-int LZ4_compress_HC_extStateHC_fastReset (void* state, const char* src, char* dst, int srcSize, int dstCapacity, int compressionLevel)
+/* Safe C port: LZ4_initStreamHC() for a typed state. It sets the fields one by one :
+ * a memset() over a struct holding pointers is rejected. */
+static void LZ4HC_initStream_internal(LZ4_streamHC_t* s, int hasWorkspace)
 {
-    LZ4HC_CCtx_internal* const ctx = &((LZ4_streamHC_t*)state)->internal_donotuse;
-    if (!LZ4_isAligned(state, LZ4_streamHC_t_alignment())) return 0;
-    LZ4_resetStreamHC_fast((LZ4_streamHC_t*)state, compressionLevel);
-    LZ4HC_init_internal (ctx, (const BYTE*)src);
+    LZ4HC_CCtx_internal* const hc4 = &s->internal_donotuse;
+    MEM_INIT(hc4->hashTable, 0, sizeof(hc4->hashTable));
+    MEM_INIT(hc4->chainTable, 0, sizeof(hc4->chainTable));
+    hc4->end = NULL;
+    hc4->prefixStart = NULL;
+    hc4->dictStart = NULL;
+    hc4->dictLimit = 0;
+    hc4->lowLimit = 0;
+    hc4->nextToUpdate = 0;
+    hc4->compressionLevel = 0;
+    hc4->favorDecSpeed = 0;
+    hc4->dictCtx = NULL;
+    hc4->hasWorkspace = (LZ4_i8)(hasWorkspace != 0);
+    LZ4_setCompressionLevel(s, LZ4HC_CLEVEL_DEFAULT);
+}
+
+/* Safe C port: the public entry points take `void* state`; this one takes the typed state.
+ * state is presumed correctly initialized */
+static int LZ4HC_compress_extStateHC_fastReset_internal(LZ4_streamHC_t* state,
+                const BYTE* LZ4_NULLABLE __bidi_indexable src, BYTE* __bidi_indexable dst,
+                int srcSize, int dstCapacity, int compressionLevel)
+{
+    LZ4HC_CCtx_internal* const ctx = &state->internal_donotuse;
+    LZ4_resetStreamHC_fast(state, compressionLevel);
+    LZ4HC_init_internal (ctx, src);
     if (dstCapacity < LZ4_compressBound(srcSize))
         return LZ4HC_compress_generic (ctx, src, dst, &srcSize, dstCapacity, compressionLevel, limitedOutput);
     else
         return LZ4HC_compress_generic (ctx, src, dst, &srcSize, dstCapacity, compressionLevel, notLimited);
 }
 
-int LZ4_compress_HC_extStateHC (void* state, const char* src, char* dst, int srcSize, int dstCapacity, int compressionLevel)
+/* state is presumed correctly initialized,
+ * in which case its size and alignment have already been validate */
+int LZ4_compress_HC_extStateHC_fastReset (void* __sized_by(LZ4_STREAMHC_MINSIZE) state, const char* LZ4_NULLABLE __counted_by(srcSize) src, char* __counted_by(dstCapacity) dst, int srcSize, int dstCapacity, int compressionLevel)
 {
-    LZ4_streamHC_t* const ctx = LZ4_initStreamHC(state, sizeof(*ctx));
-    if (ctx==NULL) return 0;   /* init failure */
-    return LZ4_compress_HC_extStateHC_fastReset(state, src, dst, srcSize, dstCapacity, compressionLevel);
+    LZ4_streamHC_t* LZ4_NULLABLE s = NULL;
+    if (!LZ4_isAligned(state, LZ4_streamHC_t_alignment())) return 0;
+    /* LZ4_STREAMHC_MINSIZE bytes (the parameter's bounds), aligned : an initialized state, as the API requires.
+     * Whatever they hold, its unchecked pointers are reset before any use (LZ4_resetStreamHC_fast(), LZ4HC_init_internal()) */
+    __unsafe { s = (LZ4_streamHC_t*)state; }
+    if (s == NULL) return 0;
+    return LZ4HC_compress_extStateHC_fastReset_internal(s, (const BYTE*)src, (BYTE*)dst, srcSize, dstCapacity, compressionLevel);
 }
 
-int LZ4_compress_HC(const char* src, char* dst, int srcSize, int dstCapacity, int compressionLevel)
+int LZ4_compress_HC_extStateHC (void* __sized_by(LZ4_STREAMHC_MINSIZE) state, const char* LZ4_NULLABLE __counted_by(srcSize) src, char* __counted_by(dstCapacity) dst, int srcSize, int dstCapacity, int compressionLevel)
+{
+    LZ4_streamHC_t* LZ4_NULLABLE const ctx = LZ4_initStreamHC(state, sizeof(LZ4_streamHC_t));
+    if (ctx==NULL) return 0;   /* init failure */
+    return LZ4HC_compress_extStateHC_fastReset_internal(ctx, (const BYTE*)src, (BYTE*)dst, srcSize, dstCapacity, compressionLevel);
+}
+
+int LZ4_compress_HC(const char* LZ4_NULLABLE __counted_by(srcSize) src, char* __counted_by(dstCapacity) dst, int srcSize, int dstCapacity, int compressionLevel)
 {
     int cSize;
     DEBUGLOG(5, "LZ4_compress_HC")
 #if defined(LZ4HC_HEAPMODE) && LZ4HC_HEAPMODE==1
     {   /* extended state : a single allocation, including the temporary buffer of levels >= 10 */
-        LZ4_streamHC_t* const statePtr = LZ4_initStreamHC(ALLOC(LZ4_STREAMHC_EXTSIZE), LZ4_STREAMHC_EXTSIZE);
+#if defined(__SAFE_C__)
+        /* Safe C port: a plain state; levels >= 10 allocate their buffer (LZ4HC_compress_optimal()) */
+        size_t const stateSize = sizeof(LZ4_streamHC_t);
+#else
+        size_t const stateSize = LZ4_STREAMHC_EXTSIZE;
+#endif
+        LZ4_streamHC_t* LZ4_NULLABLE const statePtr = (LZ4_streamHC_t*)ALLOC(stateSize);   /* malloc-calloc always properly aligned */
         if (statePtr==NULL) return 0;
-        cSize = LZ4_compress_HC_extStateHC_fastReset(statePtr, src, dst, srcSize, dstCapacity, compressionLevel);
+        LZ4HC_initStream_internal(statePtr, stateSize >= LZ4_STREAMHC_EXTSIZE);
+        cSize = LZ4HC_compress_extStateHC_fastReset_internal(statePtr, (const BYTE*)src, (BYTE*)dst, srcSize, dstCapacity, compressionLevel);
         FREEMEM(statePtr);
     }
 #else
     {   LZ4_streamHC_t state;
-        cSize = LZ4_compress_HC_extStateHC(&state, src, dst, srcSize, dstCapacity, compressionLevel);
+        LZ4HC_initStream_internal(&state, 0);
+        cSize = LZ4HC_compress_extStateHC_fastReset_internal(&state, (const BYTE*)src, (BYTE*)dst, srcSize, dstCapacity, compressionLevel);
     }
 #endif
     return cSize;
 }
 
-/* state is presumed sized correctly (>= sizeof(LZ4_streamHC_t)) */
-int LZ4_compress_HC_destSize(void* state, const char* source, char* dest, int* sourceSizePtr, int targetDestSize, int cLevel)
+static int LZ4HC_compress_destSize_internal(LZ4_streamHC_t* ctx,
+                const BYTE* LZ4_NULLABLE __bidi_indexable source, BYTE* __bidi_indexable dest,
+                int* sourceSizePtr, int targetDestSize, int cLevel)
 {
-    LZ4_streamHC_t* const ctx = LZ4_initStreamHC(state, sizeof(*ctx));
-    if (ctx==NULL) return 0;   /* init failure */
-    LZ4HC_init_internal(&ctx->internal_donotuse, (const BYTE*) source);
+    LZ4HC_init_internal(&ctx->internal_donotuse, source);
     LZ4_setCompressionLevel(ctx, cLevel);
     return LZ4HC_compress_generic(&ctx->internal_donotuse, source, dest, sourceSizePtr, targetDestSize, cLevel, fillOutput);
+}
+
+/* state is presumed sized correctly (>= sizeof(LZ4_streamHC_t)) */
+/* unsafe: a count behind a pointer (*sourceSizePtr counts source); it is read once and written once, here */
+__unsafe int LZ4_compress_HC_destSize(void* __sized_by(LZ4_STREAMHC_MINSIZE) state, const char* __counted_by(*sourceSizePtr) source, char* __counted_by(targetDestSize) dest, int* sourceSizePtr, int targetDestSize, int cLevel)
+{
+    LZ4_streamHC_t* LZ4_NULLABLE const ctx = LZ4_initStreamHC(state, sizeof(LZ4_streamHC_t));
+    int consumed = *sourceSizePtr;
+    int r;
+    if (ctx==NULL) return 0;   /* init failure */
+    r = LZ4HC_compress_destSize_internal(ctx, (const BYTE*)source, (BYTE*)dest, &consumed, targetDestSize, cLevel);
+    *sourceSizePtr = consumed;
+    return r;
 }
 
 
@@ -1652,17 +1799,23 @@ int LZ4_compress_HC_destSize(void* state, const char* source, char* dest, int* s
 **************************************/
 /* allocation */
 #if !defined(LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION)
-LZ4_streamHC_t* LZ4_createStreamHC(void)
+LZ4_streamHC_t* LZ4_NULLABLE LZ4_createStreamHC(void)
 {
-    LZ4_streamHC_t* const state =
-        (LZ4_streamHC_t*)ALLOC_AND_ZERO(LZ4_STREAMHC_EXTSIZE);   /* zeroed : initialized */
+#if defined(__SAFE_C__)
+    /* Safe C port: a plain state; levels >= 10 allocate their buffer (LZ4HC_compress_optimal()) */
+    size_t const stateSize = sizeof(LZ4_streamHC_t);
+#else
+    size_t const stateSize = LZ4_STREAMHC_EXTSIZE;
+#endif
+    LZ4_streamHC_t* LZ4_NULLABLE const state =
+        (LZ4_streamHC_t*)ALLOC_AND_ZERO(stateSize);   /* zeroed : initialized */
     if (state == NULL) return NULL;
-    state->internal_donotuse.hasWorkspace = 1;
+    state->internal_donotuse.hasWorkspace = (stateSize >= LZ4_STREAMHC_EXTSIZE);
     LZ4_setCompressionLevel(state, LZ4HC_CLEVEL_DEFAULT);
     return state;
 }
 
-int LZ4_freeStreamHC (LZ4_streamHC_t* LZ4_streamHCPtr)
+int LZ4_freeStreamHC (LZ4_streamHC_t* _Owned LZ4_NULLABLE LZ4_streamHCPtr)
 {
     DEBUGLOG(4, "LZ4_freeStreamHC(%p)", LZ4_streamHCPtr);
     if (!LZ4_streamHCPtr) return 0;  /* support free on NULL */
@@ -1672,32 +1825,29 @@ int LZ4_freeStreamHC (LZ4_streamHC_t* LZ4_streamHCPtr)
 #endif
 
 
-LZ4_streamHC_t* LZ4_initStreamHC (void* buffer, size_t size)
+LZ4_streamHC_t* LZ4_NULLABLE LZ4_initStreamHC (void* LZ4_NULLABLE __sized_by(size) buffer, size_t size)
 {
-    LZ4_streamHC_t* const LZ4_streamHCPtr = (LZ4_streamHC_t*)buffer;
+    LZ4_streamHC_t* LZ4_NULLABLE LZ4_streamHCPtr = NULL;
     DEBUGLOG(4, "LZ4_initStreamHC(%p, %u)", buffer, (unsigned)size);
+    /* Safe C port: LZ4_streamHC_t lost its char[LZ4_STREAMHC_MINSIZE] member, which fixed its size */
+    LZ4_STATIC_ASSERT((sizeof(void*) != 8) || (sizeof(LZ4_streamHC_t) == LZ4_STREAMHC_MINSIZE));
     /* check conditions */
     if (buffer == NULL) return NULL;
     if (size < sizeof(LZ4_streamHC_t)) return NULL;
     if (!LZ4_isAligned(buffer, LZ4_streamHC_t_alignment())) return NULL;
+    /* the buffer is large enough and aligned (checked above);
+     * LZ4HC_initStream_internal() sets every field before any is read */
+    __unsafe { LZ4_streamHCPtr = (LZ4_streamHC_t*)buffer; }
+    if (LZ4_streamHCPtr == NULL) return NULL;
     /* init */
-    { LZ4HC_CCtx_internal* const hcstate = &(LZ4_streamHCPtr->internal_donotuse);
-      MEM_INIT(hcstate, 0, sizeof(*hcstate));
-      hcstate->hasWorkspace = (size >= LZ4_STREAMHC_EXTSIZE); }
-    LZ4_setCompressionLevel(LZ4_streamHCPtr, LZ4HC_CLEVEL_DEFAULT);
+    LZ4HC_initStream_internal(LZ4_streamHCPtr, size >= LZ4_STREAMHC_EXTSIZE);
     return LZ4_streamHCPtr;
-}
-
-/* size of an initialized state, to initialize it again : extended states are followed by their buffer */
-static size_t LZ4HC_sizeofState(const LZ4_streamHC_t* s)
-{
-    return s->internal_donotuse.hasWorkspace ? LZ4_STREAMHC_EXTSIZE : sizeof(*s);
 }
 
 /* initializes arbitrary data, as LZ4_initStreamHC() : its extension marker can't be trusted */
 void LZ4_resetStreamHC (LZ4_streamHC_t* LZ4_streamHCPtr, int compressionLevel)
 {
-    LZ4_initStreamHC(LZ4_streamHCPtr, sizeof(*LZ4_streamHCPtr));
+    LZ4HC_initStream_internal(LZ4_streamHCPtr, 0);
     LZ4_setCompressionLevel(LZ4_streamHCPtr, compressionLevel);
 }
 
@@ -1730,50 +1880,59 @@ void LZ4_favorDecompressionSpeed(LZ4_streamHC_t* LZ4_streamHCPtr, int favor)
 /* LZ4_loadDictHC() :
  * LZ4_streamHCPtr is presumed properly initialized */
 int LZ4_loadDictHC (LZ4_streamHC_t* LZ4_streamHCPtr,
-              const char* dictionary, int dictSize)
+              const char* LZ4_NULLABLE __counted_by(dictSize) dictionary, int dictSize)
 {
     LZ4HC_CCtx_internal* const ctxPtr = &LZ4_streamHCPtr->internal_donotuse;
+    /* Safe C port: dictSize is the count of dictionary, so the clamped size goes through a local */
+    const BYTE* LZ4_NULLABLE dict = NULL;
+    int size = 0;
     cParams_t cp;
     DEBUGLOG(4, "LZ4_loadDictHC(ctx:%p, dict:%p, dictSize:%d, clevel=%d)", LZ4_streamHCPtr, dictionary, dictSize, ctxPtr->compressionLevel);
-    assert(LZ4_streamHCPtr != NULL);
-    if (dictSize < 0) dictSize = 0;   /* invalid size : no dictionary */
-    if (dictSize > 64 KB) {
-        dictionary += (size_t)dictSize - 64 KB;
-        dictSize = 64 KB;
-    }
+    if (dictionary != NULL) {
+        const BYTE* const d = (const BYTE*)dictionary;
+        dict = d;
+        if (dictSize > 0) size = dictSize;   /* invalid size : no dictionary */
+        if (size > 64 KB) {
+            dict = d + ((size_t)size - 64 KB);
+            size = 64 KB;
+    }   }
     /* need a full initialization, there are bad side-effects when using resetFast(),
      * but preserve parameters */
     {   int const cLevel = ctxPtr->compressionLevel;
         LZ4_i8 const favorDecSpeed = ctxPtr->favorDecSpeed;
-        LZ4_initStreamHC(LZ4_streamHCPtr, LZ4HC_sizeofState(LZ4_streamHCPtr));
+        LZ4HC_initStream_internal(LZ4_streamHCPtr, ctxPtr->hasWorkspace);
         LZ4_setCompressionLevel(LZ4_streamHCPtr, cLevel);
         ctxPtr->favorDecSpeed = favorDecSpeed;
         cp = LZ4HC_getCLevelParams(cLevel);
     }
-    LZ4HC_init_internal (ctxPtr, (const BYTE*)dictionary);
-    ctxPtr->end = (const BYTE*)dictionary + dictSize;
-    if (cp.strat == lz4mid) {
-        LZ4MID_fillHTable (ctxPtr, dictionary, (size_t)dictSize);
-    } else {
-        if (dictSize >= LZ4HC_HASHSIZE) LZ4HC_Insert (ctxPtr, ctxPtr->end-3);
-    }
-    return dictSize;
+    LZ4HC_init_internal (ctxPtr, dict);
+    if (dict != NULL) {
+        ctxPtr->end = dict + size;
+        if (cp.strat == lz4mid) {
+            LZ4MID_fillHTable (ctxPtr, dict, (size_t)size);
+        } else {
+            if (size >= LZ4HC_HASHSIZE) LZ4HC_Insert (ctxPtr, dict, dict + size - 3);
+    }   }
+    return size;
 }
 
-void LZ4_attach_HC_dictionary(LZ4_streamHC_t *working_stream, const LZ4_streamHC_t *dictionary_stream) {
+void LZ4_attach_HC_dictionary(LZ4_streamHC_t *working_stream, const LZ4_streamHC_t* LZ4_NULLABLE dictionary_stream) {
     working_stream->internal_donotuse.dictCtx = dictionary_stream != NULL ? &(dictionary_stream->internal_donotuse) : NULL;
 }
 
 /* compression */
 
-static void LZ4HC_setExternalDict(LZ4HC_CCtx_internal* ctxPtr, const BYTE* newBlock)
+static void LZ4HC_setExternalDict(LZ4HC_CCtx_internal* ctxPtr, const BYTE* LZ4_NULLABLE __bidi_indexable newBlock)
 {
     DEBUGLOG(4, "LZ4HC_setExternalDict(%p, %p)", ctxPtr, newBlock);
     if (LZ4HC_getCLevelParams(ctxPtr->compressionLevel).strat != lz4mid) {
-        U32 const endIdx = ctxPtr->dictLimit + (U32)(ctxPtr->end - ctxPtr->prefixStart);
+        size_t const prefixSize = (size_t)(ctxPtr->end - ctxPtr->prefixStart);
+        U32 const endIdx = ctxPtr->dictLimit + (U32)prefixSize;
         U32 idx;
-        if (ctxPtr->end >= ctxPtr->prefixStart + 4)
-            LZ4HC_Insert (ctxPtr, ctxPtr->end-3);  /* Referencing remaining dictionary content */
+        if (prefixSize >= 4) {
+            const BYTE* const prefix = LZ4HC_prefixOf(ctxPtr, 0);
+            LZ4HC_Insert (ctxPtr, prefix, prefix + prefixSize - 3);  /* Referencing remaining dictionary content */
+        }
         /* last positions can't be inserted : don't leave stale chains from previous history */
         for (idx = ctxPtr->nextToUpdate; idx < endIdx; idx++)
             DELTANEXTU16(ctxPtr->chainTable, idx) = 0;
@@ -1793,7 +1952,7 @@ static void LZ4HC_setExternalDict(LZ4HC_CCtx_internal* ctxPtr, const BYTE* newBl
 
 static int
 LZ4_compressHC_continue_generic (LZ4_streamHC_t* LZ4_streamHCPtr,
-                                 const char* src, char* dst,
+                                 const BYTE* LZ4_NULLABLE __bidi_indexable src, BYTE* __bidi_indexable dst,
                                  int* srcSizePtr, int dstCapacity,
                                  limitedOutput_directive limit)
 {
@@ -1803,27 +1962,32 @@ LZ4_compressHC_continue_generic (LZ4_streamHC_t* LZ4_streamHCPtr,
     assert(ctxPtr != NULL);
     /* auto-init if forgotten */
     if (ctxPtr->prefixStart == NULL)
-        LZ4HC_init_internal (ctxPtr, (const BYTE*) src);
+        LZ4HC_init_internal (ctxPtr, src);
 
     /* Check overflow */
     if ((size_t)(ctxPtr->end - ctxPtr->prefixStart) + ctxPtr->dictLimit > 2 GB) {
-        size_t dictSize = (size_t)(ctxPtr->end - ctxPtr->prefixStart);
+        size_t const prefixSize = (size_t)(ctxPtr->end - ctxPtr->prefixStart);
+        size_t dictSize = prefixSize;
+        const BYTE* const prefix = LZ4HC_prefixOf(ctxPtr, 0);
         if (dictSize > 64 KB) dictSize = 64 KB;
-        LZ4_loadDictHC(LZ4_streamHCPtr, (const char*)(ctxPtr->end) - dictSize, (int)dictSize);
+        LZ4_loadDictHC(LZ4_streamHCPtr, (const char*)(prefix + prefixSize - dictSize), (int)dictSize);
     }
 
     /* Check if blocks follow each other */
-    if ((const BYTE*)src != ctxPtr->end)
-        LZ4HC_setExternalDict(ctxPtr, (const BYTE*)src);
+    if (src != ctxPtr->end)
+        LZ4HC_setExternalDict(ctxPtr, src);
 
     /* Check overlapping input/dictionary space */
-    {   const BYTE* sourceEnd = (const BYTE*) src + *srcSizePtr;
-        const BYTE* const dictBegin = ctxPtr->dictStart;
-        const BYTE* const dictEnd   = ctxPtr->dictStart + (ctxPtr->dictLimit - ctxPtr->lowLimit);
-        if ((sourceEnd > dictBegin) && ((const BYTE*)src < dictEnd)) {
+    /* Safe C port: the buffers are compared by address (as integers) */
+    {   uptrval const srcBegin = (uptrval)src;
+        uptrval sourceEnd = srcBegin + (size_t)*srcSizePtr;
+        uptrval const dictBegin = (uptrval)ctxPtr->dictStart;
+        uptrval const dictEnd   = dictBegin + (ctxPtr->dictLimit - ctxPtr->lowLimit);
+        if ((sourceEnd > dictBegin) && (srcBegin < dictEnd)) {
+            const BYTE* const dict = LZ4HC_extDictOf(ctxPtr);
             if (sourceEnd > dictEnd) sourceEnd = dictEnd;
-            ctxPtr->lowLimit += (U32)(sourceEnd - ctxPtr->dictStart);
-            ctxPtr->dictStart += (U32)(sourceEnd - ctxPtr->dictStart);
+            ctxPtr->lowLimit += (U32)(sourceEnd - dictBegin);
+            if (sourceEnd > dictBegin) ctxPtr->dictStart = dict + (sourceEnd - dictBegin);
             /* invalidate dictionary is it's too small */
             if (ctxPtr->dictLimit - ctxPtr->lowLimit < LZ4HC_HASHSIZE) {
                 ctxPtr->lowLimit = ctxPtr->dictLimit;
@@ -1833,18 +1997,23 @@ LZ4_compressHC_continue_generic (LZ4_streamHC_t* LZ4_streamHCPtr,
     return LZ4HC_compress_generic (ctxPtr, src, dst, srcSizePtr, dstCapacity, ctxPtr->compressionLevel, limit);
 }
 
-int LZ4_compress_HC_continue (LZ4_streamHC_t* LZ4_streamHCPtr, const char* src, char* dst, int srcSize, int dstCapacity)
+int LZ4_compress_HC_continue (LZ4_streamHC_t* LZ4_streamHCPtr, const char* LZ4_NULLABLE __counted_by(srcSize) src, char* __counted_by(dstCapacity) dst, int srcSize, int dstCapacity)
 {
+    int size = srcSize;   /* Safe C port: srcSize is the count of src, so the callee gets the address of a copy */
     DEBUGLOG(5, "LZ4_compress_HC_continue");
     if (dstCapacity < LZ4_compressBound(srcSize))
-        return LZ4_compressHC_continue_generic (LZ4_streamHCPtr, src, dst, &srcSize, dstCapacity, limitedOutput);
+        return LZ4_compressHC_continue_generic (LZ4_streamHCPtr, (const BYTE*)src, (BYTE*)dst, &size, dstCapacity, limitedOutput);
     else
-        return LZ4_compressHC_continue_generic (LZ4_streamHCPtr, src, dst, &srcSize, dstCapacity, notLimited);
+        return LZ4_compressHC_continue_generic (LZ4_streamHCPtr, (const BYTE*)src, (BYTE*)dst, &size, dstCapacity, notLimited);
 }
 
-int LZ4_compress_HC_continue_destSize (LZ4_streamHC_t* LZ4_streamHCPtr, const char* src, char* dst, int* srcSizePtr, int targetDestSize)
+/* unsafe: a count behind a pointer (*srcSizePtr counts src); it is read once and written once, here */
+__unsafe int LZ4_compress_HC_continue_destSize (LZ4_streamHC_t* LZ4_streamHCPtr, const char* __counted_by(*srcSizePtr) src, char* __counted_by(targetDestSize) dst, int* srcSizePtr, int targetDestSize)
 {
-    return LZ4_compressHC_continue_generic(LZ4_streamHCPtr, src, dst, srcSizePtr, targetDestSize, fillOutput);
+    int consumed = *srcSizePtr;
+    int const r = LZ4_compressHC_continue_generic(LZ4_streamHCPtr, (const BYTE*)src, (BYTE*)dst, &consumed, targetDestSize, fillOutput);
+    *srcSizePtr = consumed;
+    return r;
 }
 
 
@@ -1853,10 +2022,12 @@ int LZ4_compress_HC_continue_destSize (LZ4_streamHC_t* LZ4_streamHCPtr, const ch
  * into a user-provided buffer
  * which is then used to continue compression
  */
-int LZ4_saveDictHC (LZ4_streamHC_t* LZ4_streamHCPtr, char* safeBuffer, int dictSize)
+int LZ4_saveDictHC (LZ4_streamHC_t* LZ4_streamHCPtr, char* LZ4_NULLABLE __counted_by(maxDictSize) safeBuffer, int maxDictSize)
 {
     LZ4HC_CCtx_internal* const streamPtr = &LZ4_streamHCPtr->internal_donotuse;
     int const prefixSize = (int)(streamPtr->end - streamPtr->prefixStart);
+    /* Safe C port: maxDictSize is the count of safeBuffer, so the size saved goes through a local */
+    int dictSize = maxDictSize;
     DEBUGLOG(5, "LZ4_saveDictHC(%p, %p, %d)", LZ4_streamHCPtr, safeBuffer, dictSize);
     /* nothing compressed yet (new or reset stream) : nothing to save,
      * the stream remains to be initialized by next compression (attached dictionary included) */
@@ -1865,9 +2036,11 @@ int LZ4_saveDictHC (LZ4_streamHC_t* LZ4_streamHCPtr, char* safeBuffer, int dictS
     if (dictSize > 64 KB) dictSize = 64 KB;
     if (dictSize < 4) dictSize = 0;
     if (dictSize > prefixSize) dictSize = prefixSize;
-    if (safeBuffer == NULL) assert(dictSize == 0); /* a NULL buffer with !0 size is invalid */
-    if (dictSize > 0)
-        LZ4_memmove(safeBuffer, streamPtr->end - dictSize, (size_t)dictSize);
+    if (safeBuffer == NULL) dictSize = 0;   /* Safe C port: was assert(dictSize == 0) : a NULL buffer with !0 size is invalid */
+    if (safeBuffer != NULL && dictSize > 0) {
+        const BYTE* const prefix = LZ4HC_prefixOf(streamPtr, 0);
+        LZ4_memmove(safeBuffer, prefix + prefixSize - dictSize, (size_t)dictSize);
+    }
     {   U32 const endIndex = (U32)(streamPtr->end - streamPtr->prefixStart) + streamPtr->dictLimit;
         streamPtr->end = (safeBuffer == NULL) ? NULL : (const BYTE*)safeBuffer + dictSize;
         streamPtr->prefixStart = (const BYTE*)safeBuffer;
@@ -1943,7 +2116,8 @@ LZ4_FORCE_INLINE int LZ4HC_pricedLitlen(int const llen)
 
 LZ4_FORCE_INLINE LZ4HC_match_t
 LZ4HC_FindLongestMatch(LZ4HC_CCtx_internal* const ctx,
-                       const BYTE* ip, const BYTE* const iHighLimit,
+                       const LZ4HC_window_t* const w,
+                       const BYTE* __bidi_indexable ip, const BYTE* __bidi_indexable const iHighLimit,
                        int nbSearches,
                        const dictCtx_directive dict,
                        const HCfavor_e favorDecSpeed)
@@ -1951,7 +2125,7 @@ LZ4HC_FindLongestMatch(LZ4HC_CCtx_internal* const ctx,
     LZ4HC_match_t const match0 = { 0 , 0, 0 };
     /* note : LZ4HC_InsertAndGetWiderMatch() can extend a match backward (md.back < 0),
      * but not here, since iLowLimit == ip */
-    LZ4HC_match_t md = LZ4HC_InsertAndGetWiderMatch(ctx, ip, ip, iHighLimit, MINMATCH-1, nbSearches, 1 /*patternAnalysis*/, 1 /*chainSwap*/, dict, favorDecSpeed);
+    LZ4HC_match_t md = LZ4HC_InsertAndGetWiderMatch(ctx, w, ip, ip, iHighLimit, MINMATCH-1, nbSearches, 1 /*patternAnalysis*/, 1 /*chainSwap*/, dict, favorDecSpeed);
     assert(md.back == 0);
     if (md.len < MINMATCH) return match0;
     if (favorDecSpeed) {
@@ -1961,7 +2135,7 @@ LZ4HC_FindLongestMatch(LZ4HC_CCtx_internal* const ctx,
 }
 
 LZ4_FORCE_INLINE void
-LZ4HC_setLiteral(LZ4HC_optimal_t* opt, int pos, int litlen, int price)
+LZ4HC_setLiteral(LZ4HC_optimal_t* __bidi_indexable opt, int pos, int litlen, int price)
 {
     opt[pos].mlen = 1;
     opt[pos].off = 0;
@@ -1971,7 +2145,7 @@ LZ4HC_setLiteral(LZ4HC_optimal_t* opt, int pos, int litlen, int price)
 }
 
 LZ4_FORCE_INLINE void
-LZ4HC_setMatch(LZ4HC_optimal_t* opt, int pos, int mlen, int off, int price)
+LZ4HC_setMatch(LZ4HC_optimal_t* __bidi_indexable opt, int pos, int mlen, int off, int price)
 {
     opt[pos].mlen = mlen;
     opt[pos].off = off;
@@ -1982,7 +2156,7 @@ LZ4HC_setMatch(LZ4HC_optimal_t* opt, int pos, int mlen, int off, int price)
 
 /* price at the start of the literal run ending at @pos
  * (0 if this run started before position 0, i.e. it includes literals since anchor) */
-LZ4_FORCE_INLINE int LZ4HC_runStartPrice(const LZ4HC_optimal_t* opt, int pos)
+LZ4_FORCE_INLINE int LZ4HC_runStartPrice(const LZ4HC_optimal_t* __bidi_indexable opt, int pos)
 {
     int const ll = opt[pos].litlen;
     return (ll <= pos) ? opt[pos - ll].price : 0;
@@ -1993,7 +2167,7 @@ LZ4_FORCE_INLINE int LZ4HC_runStartPrice(const LZ4HC_optimal_t* opt, int pos)
  * Positions beyond @lastPos + TRAILING_LITERALS are not reached yet.
  * @return : updated @lastPos (end of the furthest match) */
 LZ4_FORCE_INLINE int
-LZ4HC_addMatch(LZ4HC_optimal_t* opt, int cur, LZ4HC_match_t match,
+LZ4HC_addMatch(LZ4HC_optimal_t* __bidi_indexable opt, int cur, LZ4HC_match_t match,
                int lastPos, const HCfavor_e favorDecSpeed)
 {
     int const ll = opt[cur].litlen;
@@ -2031,8 +2205,9 @@ LZ4HC_addMatch(LZ4HC_optimal_t* opt, int cur, LZ4HC_match_t match,
  */
 LZ4_FORCE_INLINE int
 LZ4HC_compress_optimal_internal(LZ4HC_CCtx_internal* ctx,
-                                const char* const source,
-                                char* dst,
+                                const LZ4HC_window_t* const w,
+                                const BYTE* __bidi_indexable const source,
+                                BYTE* __bidi_indexable dst,
                                 int* srcSizePtr,
                                 int dstCapacity,
                                 int const nbSearches,
@@ -2041,15 +2216,15 @@ LZ4HC_compress_optimal_internal(LZ4HC_CCtx_internal* ctx,
                                 const limitedOutput_directive limit,
                                 const dictCtx_directive dict,
                                 const HCfavor_e favorDecSpeed,
-                                LZ4HC_optimal_t* const opt)
+                                LZ4HC_optimal_t* __bidi_indexable const opt)
 {
-    const BYTE* ip = (const BYTE*) source;
+    const BYTE* ip = source;
     const BYTE* anchor = ip;
     const int inputSize = *srcSizePtr;
     const BYTE* const iend = ip + inputSize;
     const BYTE* mflimit;      /* set after the size check : would precede a small input */
     const BYTE* matchlimit;
-    BYTE* op = (BYTE*) dst;
+    BYTE* op = dst;
     /* fillOutput : keep room for the final run of literals (LZ4 format restriction) */
     BYTE* const oend = op + dstCapacity - ((limit == fillOutput) ? LASTLITERALS : 0);
     int const sufficientLen = MIN(targetLength, LZ4_OPT_NUM-1);
@@ -2076,7 +2251,7 @@ LZ4HC_compress_optimal_internal(LZ4HC_CCtx_internal* ctx,
         int lastSeqPos;         /* position of the last sequence to encode */
         LZ4HC_match_t lastSeq;
 
-        LZ4HC_match_t const firstMatch = LZ4HC_FindLongestMatch(ctx, ip, matchlimit, nbSearches, dict, favorDecSpeed);
+        LZ4HC_match_t const firstMatch = LZ4HC_FindLongestMatch(ctx, w, ip, matchlimit, nbSearches, dict, favorDecSpeed);
         if (firstMatch.len==0) { ip++; continue; }
 
         if (firstMatch.len > sufficientLen) {
@@ -2111,7 +2286,7 @@ LZ4HC_compress_optimal_internal(LZ4HC_CCtx_internal* ctx,
                 nbS = nbSearchesSeq;
             }
 
-            newMatch = LZ4HC_FindLongestMatch(ctx, curPtr, matchlimit, nbS, dict, favorDecSpeed);
+            newMatch = LZ4HC_FindLongestMatch(ctx, w, curPtr, matchlimit, nbS, dict, favorDecSpeed);
             if (!newMatch.len) continue;
 
             if ( (newMatch.len > sufficientLen)
@@ -2174,13 +2349,14 @@ _last_literals:
         return 0;  /* not enough space in @dst */
 
     /* End */
-    *srcSizePtr = (int) (((const char*)ip) - source);
-    return (int) ((char*)op-dst);
+    *srcSizePtr = (int) (ip - source);
+    return (int) (op - dst);
 }
 
 static int LZ4HC_compress_optimal ( LZ4HC_CCtx_internal* ctx,
-                                    const char* const source,
-                                    char* dst,
+                                    const LZ4HC_window_t* w,
+                                    const BYTE* __bidi_indexable const source,
+                                    BYTE* __bidi_indexable dst,
                                     int* srcSizePtr,
                                     int dstCapacity,
                                     int const nbSearches,
@@ -2190,24 +2366,29 @@ static int LZ4HC_compress_optimal ( LZ4HC_CCtx_internal* ctx,
                                     const dictCtx_directive dict,
                                     const HCfavor_e favorDecSpeed)
 {
-    LZ4_STATIC_ASSERT(LZ4_STREAMHC_EXTSIZE == sizeof(LZ4_streamHC_t) + sizeof(LZ4HC_optimal_t) * (LZ4_OPT_NUM + TRAILING_LITERALS));
+    LZ4_STATIC_ASSERT((sizeof(void*) != 8) || (LZ4_STREAMHC_EXTSIZE == sizeof(LZ4_streamHC_t) + sizeof(LZ4HC_optimal_t) * (LZ4_OPT_NUM + TRAILING_LITERALS)));
+#if !defined(__SAFE_C__)
     if (ctx->hasWorkspace) {   /* extended state : the buffer follows it */
         LZ4HC_optimal_t* const opt = (LZ4HC_optimal_t*)(void*)((BYTE*)ctx + sizeof(LZ4_streamHC_t));
-        return LZ4HC_compress_optimal_internal(ctx, source, dst, srcSizePtr, dstCapacity,
+        return LZ4HC_compress_optimal_internal(ctx, w, source, dst, srcSizePtr, dstCapacity,
                     nbSearches, nbSearchesSeq, targetLength, limit, dict, favorDecSpeed, opt);
     }
+#endif
+    /* Safe C port: the buffer after an extended state is not used : ctx is a single object,
+     * which cannot reach past itself, and hasWorkspace can't be trusted (a copy of the
+     * state carries it without its buffer). The output is the same. */
   { /* plain state */
 #if defined(LZ4HC_HEAPMODE) && LZ4HC_HEAPMODE==1
-    LZ4HC_optimal_t* const opt = (LZ4HC_optimal_t*)ALLOC(sizeof(LZ4HC_optimal_t) * (LZ4_OPT_NUM + TRAILING_LITERALS));
+    LZ4HC_optimal_t* LZ4_NULLABLE const opt = (LZ4HC_optimal_t*)ALLOC(sizeof(LZ4HC_optimal_t) * (LZ4_OPT_NUM + TRAILING_LITERALS));
     int result;
     if (opt == NULL) return 0;
-    result = LZ4HC_compress_optimal_internal(ctx, source, dst, srcSizePtr, dstCapacity,
+    result = LZ4HC_compress_optimal_internal(ctx, w, source, dst, srcSizePtr, dstCapacity,
                     nbSearches, nbSearchesSeq, targetLength, limit, dict, favorDecSpeed, opt);
     FREEMEM(opt);
     return result;
 #else
     LZ4HC_optimal_t opt[LZ4_OPT_NUM + TRAILING_LITERALS];   /* ~64 KB, which can be a bit large for some stacks... */
-    return LZ4HC_compress_optimal_internal(ctx, source, dst, srcSizePtr, dstCapacity,
+    return LZ4HC_compress_optimal_internal(ctx, w, source, dst, srcSizePtr, dstCapacity,
                     nbSearches, nbSearchesSeq, targetLength, limit, dict, favorDecSpeed, opt);
 #endif
   }
@@ -2222,39 +2403,62 @@ static int LZ4HC_compress_optimal ( LZ4HC_CCtx_internal* ctx,
 extern "C" {
 #endif
 
-LZ4LIB_API int LZ4_compressHC (const char* source, char* dest, int inputSize);
-LZ4LIB_API int LZ4_compressHC_limitedOutput (const char* source, char* dest, int inputSize, int maxOutputSize);
-LZ4LIB_API int LZ4_compressHC2 (const char* source, char* dest, int inputSize, int compressionLevel);
-LZ4LIB_API int LZ4_compressHC2_limitedOutput (const char* source, char* dest, int inputSize, int maxOutputSize, int compressionLevel);
-LZ4LIB_API int LZ4_compressHC_withStateHC (void* state, const char* source, char* dest, int inputSize);
-LZ4LIB_API int LZ4_compressHC_limitedOutput_withStateHC (void* state, const char* source, char* dest, int inputSize, int maxOutputSize);
-LZ4LIB_API int LZ4_compressHC2_withStateHC (void* state, const char* source, char* dest, int inputSize, int compressionLevel);
-LZ4LIB_API int LZ4_compressHC2_limitedOutput_withStateHC (void* state, const char* source, char* dest, int inputSize, int maxOutputSize, int compressionLevel);
-LZ4LIB_API int LZ4_compressHC_continue (LZ4_streamHC_t* LZ4_streamHCPtr, const char* source, char* dest, int inputSize);
-LZ4LIB_API int LZ4_compressHC_limitedOutput_continue (LZ4_streamHC_t* LZ4_streamHCPtr, const char* source, char* dest, int inputSize, int maxOutputSize);
-LZ4LIB_API void* LZ4_createHC (const char* inputBuffer);
-LZ4LIB_API int   LZ4_freeHC (void* LZ4HC_Data);
-LZ4LIB_API char* LZ4_slideInputBufferHC (void* LZ4HC_Data);
-LZ4LIB_API int LZ4_compressHC2_continue (void* LZ4HC_Data, const char* source, char* dest, int inputSize, int compressionLevel);
-LZ4LIB_API int LZ4_compressHC2_limitedOutput_continue (void* LZ4HC_Data, const char* source, char* dest, int inputSize, int maxOutputSize, int compressionLevel);
+/* Safe C port: annotated as their current equivalents. A destination without a size
+ * holds LZ4_compressBound(inputSize) bytes, as these functions presume; `void* LZ4HC_Data`
+ * is the LZ4_streamHC_t made by LZ4_createHC() (same ABI). */
+LZ4LIB_API int LZ4_compressHC (const char* __counted_by(inputSize) source, char* __unsafe_indexable dest, int inputSize);
+LZ4LIB_API int LZ4_compressHC_limitedOutput (const char* __counted_by(inputSize) source, char* __counted_by(maxOutputSize) dest, int inputSize, int maxOutputSize);
+LZ4LIB_API int LZ4_compressHC2 (const char* __counted_by(inputSize) source, char* __unsafe_indexable dest, int inputSize, int compressionLevel);
+LZ4LIB_API int LZ4_compressHC2_limitedOutput (const char* __counted_by(inputSize) source, char* __counted_by(maxOutputSize) dest, int inputSize, int maxOutputSize, int compressionLevel);
+LZ4LIB_API int LZ4_compressHC_withStateHC (void* __sized_by(LZ4_STREAMHC_MINSIZE) state, const char* __counted_by(inputSize) source, char* __unsafe_indexable dest, int inputSize);
+LZ4LIB_API int LZ4_compressHC_limitedOutput_withStateHC (void* __sized_by(LZ4_STREAMHC_MINSIZE) state, const char* __counted_by(inputSize) source, char* __counted_by(maxOutputSize) dest, int inputSize, int maxOutputSize);
+LZ4LIB_API int LZ4_compressHC2_withStateHC (void* __sized_by(LZ4_STREAMHC_MINSIZE) state, const char* __counted_by(inputSize) source, char* __unsafe_indexable dest, int inputSize, int compressionLevel);
+LZ4LIB_API int LZ4_compressHC2_limitedOutput_withStateHC (void* __sized_by(LZ4_STREAMHC_MINSIZE) state, const char* __counted_by(inputSize) source, char* __counted_by(maxOutputSize) dest, int inputSize, int maxOutputSize, int compressionLevel);
+LZ4LIB_API int LZ4_compressHC_continue (LZ4_streamHC_t* LZ4_streamHCPtr, const char* __counted_by(inputSize) source, char* __unsafe_indexable dest, int inputSize);
+LZ4LIB_API int LZ4_compressHC_limitedOutput_continue (LZ4_streamHC_t* LZ4_streamHCPtr, const char* __counted_by(inputSize) source, char* __counted_by(maxOutputSize) dest, int inputSize, int maxOutputSize);
+LZ4LIB_API LZ4_streamHC_t* LZ4_NULLABLE LZ4_createHC (const char* LZ4_NULLABLE __unsafe_indexable inputBuffer);
+LZ4LIB_API int   LZ4_freeHC (LZ4_streamHC_t* _Owned LZ4_NULLABLE LZ4HC_Data);
+LZ4LIB_API char* LZ4_NULLABLE __unsafe_indexable LZ4_slideInputBufferHC (LZ4_streamHC_t* LZ4HC_Data);
+LZ4LIB_API int LZ4_compressHC2_continue (LZ4_streamHC_t* LZ4HC_Data, const char* __counted_by(inputSize) source, char* __unsafe_indexable dest, int inputSize, int compressionLevel);
+LZ4LIB_API int LZ4_compressHC2_limitedOutput_continue (LZ4_streamHC_t* LZ4HC_Data, const char* __counted_by(inputSize) source, char* __counted_by(maxOutputSize) dest, int inputSize, int maxOutputSize, int compressionLevel);
 LZ4LIB_API int   LZ4_sizeofStreamStateHC(void);
-LZ4LIB_API int   LZ4_resetStreamStateHC(void* state, char* inputBuffer);
+LZ4LIB_API int   LZ4_resetStreamStateHC(void* __sized_by(LZ4_STREAMHC_MINSIZE) state, char* LZ4_NULLABLE __unsafe_indexable inputBuffer);
 
 #if defined (__cplusplus)
 }
 #endif
 
+/* a destination without a size : LZ4_compressBound(srcSize) bytes, as the obsolete API presumes */
+static char* __bidi_indexable LZ4HC_boundDst(char* __unsafe_indexable dst, int srcSize)
+{
+    char* d = NULL;
+    (void)srcSize;   /* unused without Safe C */
+    /* the obsolete API's contract : dst holds LZ4_compressBound(srcSize) bytes */
+    __unsafe { d = __unsafe_forge_bidi_indexable(char*, dst, (size_t)LZ4_compressBound(srcSize)); }
+    return d;
+}
+
+/* the input buffer given to LZ4_createHC() and LZ4_resetStreamStateHC(), of which only the
+ * address is recorded (the stream's start) */
+static const BYTE* LZ4_NULLABLE __bidi_indexable LZ4HC_startOf(const char* LZ4_NULLABLE __unsafe_indexable inputBuffer)
+{
+    const BYTE* LZ4_NULLABLE s = NULL;
+    /* zero bytes : the result carries the address, and nothing can be read through it */
+    __unsafe { s = __unsafe_forge_bidi_indexable(const BYTE*, inputBuffer, 0); }
+    return s;
+}
+
 /* Wrappers for deprecated compression functions */
-int LZ4_compressHC(const char* src, char* dst, int srcSize) { return LZ4_compress_HC (src, dst, srcSize, LZ4_compressBound(srcSize), 0); }
-int LZ4_compressHC_limitedOutput(const char* src, char* dst, int srcSize, int maxDstSize) { return LZ4_compress_HC(src, dst, srcSize, maxDstSize, 0); }
-int LZ4_compressHC2(const char* src, char* dst, int srcSize, int cLevel) { return LZ4_compress_HC (src, dst, srcSize, LZ4_compressBound(srcSize), cLevel); }
-int LZ4_compressHC2_limitedOutput(const char* src, char* dst, int srcSize, int maxDstSize, int cLevel) { return LZ4_compress_HC(src, dst, srcSize, maxDstSize, cLevel); }
-int LZ4_compressHC_withStateHC (void* state, const char* src, char* dst, int srcSize) { return LZ4_compress_HC_extStateHC (state, src, dst, srcSize, LZ4_compressBound(srcSize), 0); }
-int LZ4_compressHC_limitedOutput_withStateHC (void* state, const char* src, char* dst, int srcSize, int maxDstSize) { return LZ4_compress_HC_extStateHC (state, src, dst, srcSize, maxDstSize, 0); }
-int LZ4_compressHC2_withStateHC (void* state, const char* src, char* dst, int srcSize, int cLevel) { return LZ4_compress_HC_extStateHC(state, src, dst, srcSize, LZ4_compressBound(srcSize), cLevel); }
-int LZ4_compressHC2_limitedOutput_withStateHC (void* state, const char* src, char* dst, int srcSize, int maxDstSize, int cLevel) { return LZ4_compress_HC_extStateHC(state, src, dst, srcSize, maxDstSize, cLevel); }
-int LZ4_compressHC_continue (LZ4_streamHC_t* ctx, const char* src, char* dst, int srcSize) { return LZ4_compress_HC_continue (ctx, src, dst, srcSize, LZ4_compressBound(srcSize)); }
-int LZ4_compressHC_limitedOutput_continue (LZ4_streamHC_t* ctx, const char* src, char* dst, int srcSize, int maxDstSize) { return LZ4_compress_HC_continue (ctx, src, dst, srcSize, maxDstSize); }
+int LZ4_compressHC(const char* __counted_by(srcSize) src, char* __unsafe_indexable dst, int srcSize) { return LZ4_compress_HC (src, LZ4HC_boundDst(dst, srcSize), srcSize, LZ4_compressBound(srcSize), 0); }
+int LZ4_compressHC_limitedOutput(const char* __counted_by(srcSize) src, char* __counted_by(maxDstSize) dst, int srcSize, int maxDstSize) { return LZ4_compress_HC(src, dst, srcSize, maxDstSize, 0); }
+int LZ4_compressHC2(const char* __counted_by(srcSize) src, char* __unsafe_indexable dst, int srcSize, int cLevel) { return LZ4_compress_HC (src, LZ4HC_boundDst(dst, srcSize), srcSize, LZ4_compressBound(srcSize), cLevel); }
+int LZ4_compressHC2_limitedOutput(const char* __counted_by(srcSize) src, char* __counted_by(maxDstSize) dst, int srcSize, int maxDstSize, int cLevel) { return LZ4_compress_HC(src, dst, srcSize, maxDstSize, cLevel); }
+int LZ4_compressHC_withStateHC (void* __sized_by(LZ4_STREAMHC_MINSIZE) state, const char* __counted_by(srcSize) src, char* __unsafe_indexable dst, int srcSize) { return LZ4_compress_HC_extStateHC (state, src, LZ4HC_boundDst(dst, srcSize), srcSize, LZ4_compressBound(srcSize), 0); }
+int LZ4_compressHC_limitedOutput_withStateHC (void* __sized_by(LZ4_STREAMHC_MINSIZE) state, const char* __counted_by(srcSize) src, char* __counted_by(maxDstSize) dst, int srcSize, int maxDstSize) { return LZ4_compress_HC_extStateHC (state, src, dst, srcSize, maxDstSize, 0); }
+int LZ4_compressHC2_withStateHC (void* __sized_by(LZ4_STREAMHC_MINSIZE) state, const char* __counted_by(srcSize) src, char* __unsafe_indexable dst, int srcSize, int cLevel) { return LZ4_compress_HC_extStateHC(state, src, LZ4HC_boundDst(dst, srcSize), srcSize, LZ4_compressBound(srcSize), cLevel); }
+int LZ4_compressHC2_limitedOutput_withStateHC (void* __sized_by(LZ4_STREAMHC_MINSIZE) state, const char* __counted_by(srcSize) src, char* __counted_by(maxDstSize) dst, int srcSize, int maxDstSize, int cLevel) { return LZ4_compress_HC_extStateHC(state, src, dst, srcSize, maxDstSize, cLevel); }
+int LZ4_compressHC_continue (LZ4_streamHC_t* ctx, const char* __counted_by(srcSize) src, char* __unsafe_indexable dst, int srcSize) { return LZ4_compress_HC_continue (ctx, src, LZ4HC_boundDst(dst, srcSize), srcSize, LZ4_compressBound(srcSize)); }
+int LZ4_compressHC_limitedOutput_continue (LZ4_streamHC_t* ctx, const char* __counted_by(srcSize) src, char* __counted_by(maxDstSize) dst, int srcSize, int maxDstSize) { return LZ4_compress_HC_continue (ctx, src, dst, srcSize, maxDstSize); }
 
 
 /* Deprecated streaming functions */
@@ -2262,24 +2466,24 @@ int LZ4_sizeofStreamStateHC(void) { return sizeof(LZ4_streamHC_t); }
 
 /* state is presumed correctly sized, aka >= sizeof(LZ4_streamHC_t)
  * @return : 0 on success, !=0 if error */
-int LZ4_resetStreamStateHC(void* state, char* inputBuffer)
+int LZ4_resetStreamStateHC(void* __sized_by(LZ4_STREAMHC_MINSIZE) state, char* LZ4_NULLABLE __unsafe_indexable inputBuffer)
 {
-    LZ4_streamHC_t* const hc4 = LZ4_initStreamHC(state, sizeof(*hc4));
+    LZ4_streamHC_t* LZ4_NULLABLE const hc4 = LZ4_initStreamHC(state, sizeof(LZ4_streamHC_t));
     if (hc4 == NULL) return 1;   /* init failed */
-    LZ4HC_init_internal (&hc4->internal_donotuse, (const BYTE*)inputBuffer);
+    LZ4HC_init_internal (&hc4->internal_donotuse, LZ4HC_startOf(inputBuffer));
     return 0;
 }
 
 #if !defined(LZ4_STATIC_LINKING_ONLY_DISABLE_MEMORY_ALLOCATION)
-void* LZ4_createHC (const char* inputBuffer)
+LZ4_streamHC_t* LZ4_NULLABLE LZ4_createHC (const char* LZ4_NULLABLE __unsafe_indexable inputBuffer)
 {
-    LZ4_streamHC_t* const hc4 = LZ4_createStreamHC();
+    LZ4_streamHC_t* LZ4_NULLABLE const hc4 = LZ4_createStreamHC();
     if (hc4 == NULL) return NULL;   /* not enough memory */
-    LZ4HC_init_internal (&hc4->internal_donotuse, (const BYTE*)inputBuffer);
+    LZ4HC_init_internal (&hc4->internal_donotuse, LZ4HC_startOf(inputBuffer));
     return hc4;
 }
 
-int LZ4_freeHC (void* LZ4HC_Data)
+int LZ4_freeHC (LZ4_streamHC_t* _Owned LZ4_NULLABLE LZ4HC_Data)
 {
     if (!LZ4HC_Data) return 0;  /* support free on NULL */
     FREEMEM(LZ4HC_Data);
@@ -2288,23 +2492,26 @@ int LZ4_freeHC (void* LZ4HC_Data)
 #endif
 
 /* LZ4_compress_HC_continue() at level @cLevel : notably, restarts the stream after LZ4_slideInputBufferHC() */
-int LZ4_compressHC2_continue (void* LZ4HC_Data, const char* src, char* dst, int srcSize, int cLevel)
+int LZ4_compressHC2_continue (LZ4_streamHC_t* LZ4HC_Data, const char* __counted_by(srcSize) src, char* __unsafe_indexable dst, int srcSize, int cLevel)
 {
-    LZ4_setCompressionLevel((LZ4_streamHC_t*)LZ4HC_Data, cLevel);
-    return LZ4_compress_HC_continue((LZ4_streamHC_t*)LZ4HC_Data, src, dst, srcSize, LZ4_compressBound(srcSize));
+    LZ4_setCompressionLevel(LZ4HC_Data, cLevel);
+    return LZ4_compress_HC_continue(LZ4HC_Data, src, LZ4HC_boundDst(dst, srcSize), srcSize, LZ4_compressBound(srcSize));
 }
 
-int LZ4_compressHC2_limitedOutput_continue (void* LZ4HC_Data, const char* src, char* dst, int srcSize, int dstCapacity, int cLevel)
+int LZ4_compressHC2_limitedOutput_continue (LZ4_streamHC_t* LZ4HC_Data, const char* __counted_by(srcSize) src, char* __counted_by(dstCapacity) dst, int srcSize, int dstCapacity, int cLevel)
 {
-    LZ4_setCompressionLevel((LZ4_streamHC_t*)LZ4HC_Data, cLevel);
-    return LZ4_compress_HC_continue((LZ4_streamHC_t*)LZ4HC_Data, src, dst, srcSize, dstCapacity);
+    LZ4_setCompressionLevel(LZ4HC_Data, cLevel);
+    return LZ4_compress_HC_continue(LZ4HC_Data, src, dst, srcSize, dstCapacity);
 }
 
-char* LZ4_slideInputBufferHC(void* LZ4HC_Data)
+char* LZ4_NULLABLE __unsafe_indexable LZ4_slideInputBufferHC(LZ4_streamHC_t* LZ4HC_Data)
 {
-    LZ4HC_CCtx_internal* const s = &((LZ4_streamHC_t*)LZ4HC_Data)->internal_donotuse;
-    const BYTE* const bufferStart = s->prefixStart - s->dictLimit + s->lowLimit;
-    LZ4_resetStreamHC_fast((LZ4_streamHC_t*)LZ4HC_Data, s->compressionLevel);
-    /* ugly conversion trick, required to evade (const char*) -> (char*) cast-qual warning :( */
-    return (char*)(uptrval)bufferStart;
+    LZ4HC_CCtx_internal* const s = &LZ4HC_Data->internal_donotuse;
+    const BYTE* _Unchecked LZ4_NULLABLE __unsafe_indexable const bufferStart = s->prefixStart - s->dictLimit + s->lowLimit;
+    char* LZ4_NULLABLE __unsafe_indexable r = NULL;
+    LZ4_resetStreamHC_fast(LZ4HC_Data, s->compressionLevel);
+    /* only the address of the caller's own input buffer is returned, unbounded : nothing here reads through it.
+     * ugly conversion trick, required to evade (const char*) -> (char*) cast-qual warning :( */
+    __unsafe { r = (char* __unsafe_indexable)(uptrval)bufferStart; }
+    return r;
 }
