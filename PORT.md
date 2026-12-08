@@ -117,7 +117,7 @@ reporting upstream.
 
 ## Earlier port
 
-`llvm-safe-c-fam/safe-c-notes/ports/lz4` ported lz4.c from dev 94171b0. This port
+[safe-c-notes/ports/lz4](https://github.com/safe-c-project/safe-c/tree/main/safe-c-notes/ports/lz4) in the Safe C repo ported lz4.c from dev 94171b0. This port
 started from that code merged onto v1.11.1, with these changes:
 
 - its `LZ4_AUDITED` (`__unsafe _No_bounds_checks` on the cores) is removed, so all checks are back on;
